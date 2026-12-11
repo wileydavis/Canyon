@@ -6,7 +6,23 @@ rhythm, one too fast to count is a note, many at once is a room. The six Grid
 modules are the whole instrument; a screen is there to learn it by, and to be
 put away.
 
-This is v0.5: **chords, and a strip with no body.**
+This is v0.6: **the app.** Canyon with a window: the six modules as they sit
+on the table, in 3D, drawn by SF-000's stage in its four looks (lit, green
+outline, red outline, day outline). Every knob, fader and button is where it
+is on the Grid, its light is the light the Grid's own is told to be, and what
+it is set to is printed under it. The hand on the screen does what the hand
+on the module does. Sets of sounds load from a menu or by dropping them on the
+window.
+
+    ./build_app.sh
+    open build-app/Canyon_artefacts/Release/Canyon.app
+
+"The app", below, has the rest. The command-line Canyon is as it was; the two
+play the same engine, look for the same Grid and keep the same session, so
+run one at a time. **The app has been built and checked on Linux only: it has
+not yet been built or run on a Mac.**
+
+What came with v0.5: **chords, and a strip with no body.**
 
 - **SCALE** (the pot that was TRAIL) picks one of seven scales, dark to bright,
   each one note away from the one beside it: Hijaz, Phrygian, Aeolian, Dorian
@@ -59,8 +75,7 @@ the knobs turned and the takes made since the last KEEP. Now a take rides
 along the trail as a turned knob does, and a restart is where you stopped.
 Nothing else changed: the sound, the profiles and the wire are v0.3's.
 
-What was checked, and how, is at the end. The new lights have met no real
-module yet.
+What was checked, and how, is at the end.
 
 ## Build and run (Mac)
 
@@ -74,6 +89,74 @@ It picks the Babyface if one is connected (`--device NAME` otherwise), records
 from input 1 (`--input N`), and looks for a MIDI port with "Grid" or "Intech"
 in its name (`--midi NAME`), in and out. The first time it uses the input,
 macOS will ask Terminal for microphone permission.
+
+## The app
+
+    ./build_app.sh             # the first time it fetches JUCE 8.0.4 and takes a few minutes
+    ./build_app.sh check       # optional: the app's own checks (its window opens for a few seconds; no sound, no Grid)
+    open build-app/Canyon_artefacts/Release/Canyon.app
+
+It opens where the last session stopped, on the Babyface if one is connected
+(Setup > Sound card otherwise; the choice is remembered), at 48 kHz with a
+128-sample buffer, recording from input 1. It finds the Grid by name, when it
+starts and whenever one is plugged in. The line at the foot of the window says
+what it found. The first time, macOS asks for microphone permission.
+
+**The desk.** The six modules are laid out as on the table: three EF44s along
+the back, EN16, PBF4, EN16 in front. A control's name is printed in front of
+it and what it is set to under that, in the words the browser screen uses.
+Its light is what the Grid's is: red how things stand, amber chosen or about
+to strike, green a strike landing, blue waiting on your hand; each EN16 is
+one bar of sixteen steps for the voice last touched on its side.
+
+**The strips of tape** stand beside the eight TAPE faders: the sound on each
+from its start (bottom) to its end (top), a slice as wide as it is loud, and
+a line across where the head is. A slice's colour is what is in it: **lows
+red** (under 200 Hz), **the middle green**, **highs blue** (over 2.5 kHz),
+mixed by how much of each there is. So a kick is red, a bass line orange to
+yellow, a voice or a chord green, a snare pale, a hat blue, hiss pale blue,
+noise with everything in it white; and a sound laid on slowly, which has lost
+some of its top, has less blue. Where the tape is silent its line is grey.
+The outline looks keep these colours (on paper they are deeper). A strip in
+record goes dim, and the stretch the take has covered so far is red.
+
+**The hand.** Drag a knob up or down to turn it (five points of travel to a
+detent); click it for a short press, hold it for a held one. Drag along a
+fader and its cap goes to the pointer. Click a button. Space is STRIKE.
+Drag anywhere else to turn the eye round the instrument (shift-drag slides
+it, the wheel comes closer); 1, 2, 3 are TOP, PLAYER and HERO. L steps
+through the looks, F is full screen, R records the session.
+
+**Looks** (View menu). The outline looks draw their lines a little finer than
+SF-000's and with less glow (0.85 and 0.6 of its); "Outline: finer / heavier
+lines" and "less / more glow" change that, and it is remembered.
+
+**Sets** (Sets menu). A set is a folder of up to eight sound files, one to a
+voice: a file with a voice's name in its own name goes to that voice, the
+rest fill the voices left in order (WAV, AIFF, FLAC, MP3; the rule and the
+two-second strip are under "Starting"). Folders in `~/Music/Canyon/Sets` are
+listed in the menu; "Open a folder of sounds" takes one from anywhere; "Save
+these tapes as a set" writes the eight strips out as eight files. Or drop a
+folder on the window. **One sound file dropped on a voice**, on its strip or
+any of its controls, goes on that voice; several go on that voice and the
+ones after it. All of it while Canyon plays: a new tape comes in as a take
+does.
+
+**Session** (Session menu). "Record the session" (R, or hold PULSE's knob)
+writes what you hear to `~/Music/Canyon/Sessions`. The session itself, tapes
+and knobs, is written every twenty seconds and when you quit. "Start afresh
+next time" sets it aside (a folder beside it, not deleted) and begins from
+the starter sounds the next time Canyon is opened.
+
+**Setup.** The sound card, "Find the Grid", and the Grid's lights 5 ms
+earlier or later against the sound (remembered, as `--light-offset` is not).
+
+Remembered between runs, in `app.settings` beside the session: the look, the
+view, the outline's lines, the window, the sound card, the lights' offset.
+
+**Not in the app yet**: MIDI clock, sent or followed (the command-line
+Canyon has both); choosing the input; the glow under the case beating with
+the kick. With no sound card at all the desk is drawn but stands still.
 
 ## The Grid
 
@@ -313,6 +396,23 @@ on the root or the fifth, whichever falls between 43 and 64 Hz.
 
 `scores/` has the scores I used; the format is at the top of `tools/Script.h`.
 
+## First minutes with the app
+
+1. `git pull`, then `./build_app.sh`. If it does not build, the last twenty
+   lines it prints are what I need.
+2. `./build_app.sh check`: its window opens for a few seconds and closes, and
+   it prints "52 checks, 0 failed", or which ones did.
+3. Open it with the Grid plugged in. The line at the foot of the window should
+   name the Babyface and the Grid. STRIKE: the lights on the screen are the
+   Grid's own, so they should move together. Turn a knob on the Grid and the
+   screen's ring follows; drag one on the screen and the sound follows.
+4. L for the four looks, 1 2 3 for the views, F for full screen.
+5. Drop a sound file on a strip of tape.
+
+What I most need to hear back: whether it built; what the check printed;
+whether the screen keeps up full screen (it should sit at the display's own
+rate); and anything on the desk that is not where your hands expect it.
+
 ## First minutes with v0.4's lights
 
 1. Load the six profiles again (`grid/README.md`), `./build.sh`, start Canyon.
@@ -353,70 +453,87 @@ when moved fast; how the knobs feel.
 
 ## What is and is not checked
 
-Checked here, on Linux, with g++ 13 and clang 18:
+Checked here, on Linux, with g++ 13 (the engine, the tools and the app also
+build with clang 18):
 
-- `canyon-tests`, 276 checks. The engine as before (silent until STRIKE;
-  identical runs identical to the sample; never past -1 dBFS under a storm of
-  every control; takes, backwards takes, silent rewind; KEEP, TRAIL, BACK;
-  STRIKE, CHOKE, mute; levelling; the screen told the truth). New: the Grid
-  host against six imagined modules through a whole evening; the hold on
-  PULSE; clock out (ticks exactly 1000 samples apart at 120, smooth through a
-  tempo change, Stop and Start when time begins again); clock in (locked in
-  three ticks, sixteenths within 0.25 ms of the true ticks through half a
-  millisecond of jitter either way, a tempo change followed, Start, Stop,
-  Continue, a clock that goes away). New in v0.3.1: a take and a turned knob
-  that were not kept come through a TRAIL pot moving by one step, a walk to
-  a world holding the same tape, and a restart with TRAIL read where it
-  stands; BACK and BACK again work the same after a restart as before it.
-  These 32 checks fail in twelve places on v0.3's engine.
-- Every score in `scores/` renders byte for byte what v0.2 rendered: none of
-  this changed the sound.
-- `canyon-apptests`, 52 checks: the recorder (what was played is what is on
-  disk; the file true while still recording; files that join end to end; a
-  flooded disk counted, not hidden), sample files (WAV 16, 24, 32 and float,
-  one channel to six, 44.1 to 192 kHz, AIFF, FLAC, MP3, made here with
-  ffmpeg), which file goes to which voice, the last session set aside, and
-  the whole clock chain: one Canyon sending and a second following, on two
-  simulated sound cards that disagree about a second, heard within a
-  millisecond of each other, through a tempo change and a restart.
-- `grid/tests`, 33 tests: the six profile files as they will be loaded, their
-  Lua run in a stand-in for the Grid's runtime, against the real host and
-  engine (`grid/README.md` says what is modelled).
-- The whole app under the thread sanitizer for twenty seconds with a score
-  playing, a recording running, the clock sender going and the screen being
-  watched: no reports.
-- The app itself, on a silent sound card: `--samples` on a folder of mixed
-  formats, `--default` setting a session aside, `--record` writing a 24-bit
-  file of the right length, the screen showing a recording.
+- `canyon-tests`, 429 checks. The engine (silent until STRIKE; identical runs
+  identical to the sample; never past -1 dBFS under a storm of every control;
+  takes, backwards takes, silent rewind; STRIKE, CHOKE, mute; levelling; the
+  screen told the truth), the Grid host against six imagined modules through
+  a whole evening, the hold on PULSE, clock out and clock in, the lights of
+  v0.4 (what a module is told and when, late timers, a slow card), v0.5's
+  scales, chords, RISE and FALL and the body taken out at the bottom of RING,
+  and, new with the app, a tape laid on from a file while Canyon plays.
+- Every score in `scores/` renders byte for byte what it did before the app:
+  seven as v0.3.1 rendered them, and `screen.txt`, rewritten for v0.5's
+  controls, as v0.5 did. The app changed nothing in the sound.
+- `canyon-apptests`, 56 checks: the recorder, sample files of every kind,
+  which file goes to which voice, the last session set aside, and the whole
+  clock chain between two Canyons on two simulated sound cards.
+- `canyon --self-test`, 174 checks: the Grid host and the map against an
+  imagined Grid.
+- `grid/tests`, 43 tests: the six profile files as they are loaded, their Lua
+  run in a stand-in for the Grid's runtime, against the real host and engine.
+- **The app's own checks** (`./build_app.sh check`, 52 of them), on a virtual
+  display with a software renderer and no sound card: the stage draws; the
+  case's margin is the same on all four sides and the modules stand evenly
+  apart; every control is found under the pointer where it is drawn, in each
+  view, and the three views are three; a hand on the screen turns a knob,
+  steps a stepped one, puts a fader where it is dragged, presses STRIKE, RISE
+  and FALL, and mutes a voice with a click; a set of three files is laid on
+  while it plays, on the right voices; a file dropped on a voice's strip, and
+  two dropped on a knob, go where they should, and one dropped nowhere goes
+  nowhere; the tapes are saved as a set of eight files; a low, a middle and a
+  high tone show red, green and blue, in all four looks, and pink noise near
+  white; the session is written at quit. Ten runs in a row, all the same;
+  and once under g++'s address and undefined-behaviour sanitizers, which
+  found nothing in Canyon's code (one leak of 640 bytes inside JUCE's Linux
+  OpenGL set-up).
+- The app started as a player starts it, twice (this machine has no sound
+  card, so it stood still): it came back in the look and view it was left in,
+  and "Start afresh next time" set the session aside.
 
-On the real rig, 10 December 2026 (v0.1 and v0.2, factory profile): it built
-on the Mac, heard the Grid, mapped it and played; moving the USB cable to
-another module, and a power cycle, each broke it in the ways described above.
+On the real rig:
+
+- 10 December 2026 (v0.1 and v0.2, factory profile): it built on the Mac,
+  heard the Grid, mapped it and played; moving the USB cable to another
+  module, and a power cycle, each broke it in the ways described above.
+- 11 December 2026: the command-line Canyon played on the Mac with its own
+  six profiles on the Grid, and v0.4's lights were reported right.
 
 Not checked, and I cannot check from here:
 
-- **v0.3 on a Mac at all.** New in the build: MIDI output, SysEx in, virtual
-  MIDI ports, audio file decoding, one macOS-only call (a thread priority for
-  the clock sender).
-- **Anything on a Grid module**: the profiles loading, plain MIDI from the
-  helper, the lights.
-- **Real MIDI ports.** This machine has no MIDI system, so the clock was
-  proved against simulated time, not against an OXI.
+- **The app on a Mac at all.** That it builds there; JUCE's sound and MIDI in
+  place of miniaudio's and RtMidi's; OpenGL as macOS gives it; the menus in
+  the Mac's menu bar; microphone permission; the Babyface chosen by itself;
+  the Grid found and lit through JUCE's MIDI; files dropped on the window;
+  full screen. SF-000 is built the same way from the same stage, which is the
+  reason to expect it to work, not a check that it does.
+- **v0.5 on the real Grid** (the scales, RISE and FALL, the bottom of RING):
+  not yet reported.
+- **Real MIDI ports for the clock.** It was proved against simulated time,
+  not against an OXI.
 - How any of it sounds. I can measure a render but not hear it.
 
-## Not in v0.3
+## Not in it yet
 
 More than one input, stereo takes, fine-resolution reads of fast scrubs,
 MIDI Song Position (a follower joins on the beat, not at a bar number),
-recording in anything but 24-bit WAV, loading samples while Canyon runs, and
-feeding a body's ring back into its loop (it howled on paper; it wants ears).
-Tapes from a session are never freed until you quit: about 0.4 MB a take.
+recording in anything but 24-bit WAV, MIDI clock in the app, loading samples
+while the command-line Canyon runs (the app does), and feeding a body's ring
+back into its loop (it howled on paper; it wants ears). Tapes from a session
+are never freed until you quit: about 0.4 MB a take.
 
 ## Files
 
     engine/    the instrument (C++17, no dependencies)
-    app/       sound card and MIDI (miniaudio, RtMidi); the Grid host (GridHost.h); the screen (Screen.h serves
-               screen.html); the recorder, sounds from a folder, the clocks (Recorder.h, Samples.h, Clock.h)
+    app/       the command-line Canyon: sound card and MIDI (miniaudio, RtMidi); the Grid host (GridHost.h); the
+               screen (Screen.h serves screen.html); the recorder, sounds from a folder, the clocks
+    Source/    the app (JUCE 8): Main.cpp (window, menus, what is remembered, its checks), Desk (the six modules,
+               the print, the hand), Player.h (the engine on JUCE's sound and MIDI), Sound (sets), and SF-000's
+               3D stage, taken over at its build 153 (Stage, Parts; what was changed is noted at the top of each)
+    assets/    the stage's sheet of wear, and Barlow Condensed (SIL Open Font License, beside it)
+    CMakeLists.txt, build_app.sh   build the app; build.sh and build_tools.sh build everything else, as before
     grid/      Canyon's own Grid profiles, what makes them, and their tests (README.md there)
     tools/     offline renderer, tests, analysis scripts
     scores/    written performances

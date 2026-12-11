@@ -275,6 +275,26 @@ void Engine::setTapeFromAudio(int voice, const float* mono, size_t frames, doubl
     homeTape_[voice] = t;
 }
 
+bool Engine::loadTapeNow(int voice, const float* mono, size_t frames, double fileRate, float bpmRecorded) {
+    if (voice < 0 || voice >= kVoices || mono == nullptr || frames < 8) return false;
+    TapeData* t = tapeFromAudio(mono, frames, fileRate, fs_, bpmRecorded > 0.0f ? bpmRecorded : bpm_);
+    {
+        std::lock_guard<std::mutex> g(offline_);
+        levelTape(voice, t);
+        allTapes_.push_back(t);
+    }
+    return loads_.push({voice, t});
+}
+
+bool Engine::copyTape(int voice, std::vector<float>& mono) const {
+    if (voice < 0 || voice >= kVoices) return false;
+    const TapeData* t = voices_[voice].nextTape ? voices_[voice].nextTape : voices_[voice].strip.tape();
+    if (t == nullptr || t->n < 8) return false;
+    mono.assign(t->sig.begin(), t->sig.begin() + std::min((size_t)t->n, t->sig.size()));
+    for (auto& x : mono) x *= t->gain;
+    return true;
+}
+
 bool Engine::loadReel(const std::string& dir) {
     bool any = false;
     for (int v = 0; v < kVoices; ++v) {
@@ -374,8 +394,11 @@ bool Engine::loadSession() {
 void Engine::runPrint(PrintJob job) {
     if (job.chain && lastPrinted_[job.voice]) job.old = lastPrinted_[job.voice];
     PrintResult r = printTape(job);
-    if (r.wroteAnything) levelTape(job.voice, r.tape);
-    allTapes_.push_back(r.tape);
+    {
+        std::lock_guard<std::mutex> g(offline_);
+        if (r.wroteAnything) levelTape(job.voice, r.tape);
+        allTapes_.push_back(r.tape);
+    }
     lastPrinted_[job.voice] = r.tape;
     results_.push({r, job.cap});
 }
@@ -471,6 +494,15 @@ void Engine::drainResults() {
             note(Note::NothingWritten, r.voice);
         }
         if (res.cap) res.cap->busy.store(false);
+    }
+    // tapes laid on from files while it plays: taken as a take is
+    Loaded ld;
+    while (loads_.pop(ld)) {
+        Voice& V = voices_[ld.voice];
+        if (rec_.st != Rec::Idle && rec_.voice == ld.voice) V.nextTape = ld.tape;     // (in record: it waits for the take to end)
+        else { V.strip.setTape(ld.tape); V.nextTape = nullptr; }
+        homeTape_[ld.voice] = ld.tape;
+        snapshot();
     }
 }
 

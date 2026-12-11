@@ -239,6 +239,15 @@ public:
     // what the light of an element was last told to be: (state, level), or (-1, -1)
     std::pair<int, int> fed(int role, int element) { std::lock_guard<std::mutex> g(m_); const Ctl& c = lease_[(size_t)role].ctl[(size_t)element]; return {c.fedState, c.fedLevel}; }
     long dropped() { std::lock_guard<std::mutex> g(m_); return dropped_; }
+    // What an element's light is told to be now, whether or not its module is there to be told: (state, level).
+    // (A screen that draws the modules shows the same lights. An EN16's are not told this way: see bar().)
+    std::pair<int, int> light(int role, int element, double now) {
+        std::lock_guard<std::mutex> g(m_);
+        if (role < 0 || role >= kRoles || element < 0 || element >= elements(role) || !haveShown_) return {stOff, 0};
+        return want(role, element, now);
+    }
+    // a hand on the screen is a hand: the voice it touched is the one its side's EN16 shows
+    void touch(int paramId) { std::lock_guard<std::mutex> g(m_); touched(paramId); }
     // the voice each side's EN16 is showing (0: the struck side, 1: the sung side)
     int selected(int side) { std::lock_guard<std::mutex> g(m_); return sel_[side & 1]; }
     // the sixteenths of a bar of the cycle on which a voice strikes, and half strikes, as the lights are told

@@ -1019,6 +1019,30 @@ int main() {
             CHECK(d.t[voiceParamId(LINE, VP_RING)] == "no body", "the screen does not say a voice has no body ('%s')", d.t[voiceParamId(LINE, VP_RING)].c_str());
         }
     }
+    std::printf("20. a tape laid on from a file while it plays is taken as a take is\n");
+    {
+        Rig r;
+        r.run(0.5);
+        const TapeData* was = r.e.voices_[LINE].strip.tape();
+        std::vector<float> tone((size_t)(1.0 * r.fs));
+        for (size_t i = 0; i < tone.size(); ++i) tone[i] = 0.4f * (float)std::sin(kTwoPi * 330.0 * (double)i / r.fs);
+        CHECK(r.e.loadTapeNow(LINE, tone.data(), tone.size(), r.fs, 120.0f), "a tape could not be handed over");
+        CHECK(!r.e.loadTapeNow(LINE, tone.data(), 4, r.fs, 120.0f) && !r.e.loadTapeNow(99, tone.data(), tone.size(), r.fs), "four samples, or a voice that is not there, were taken as a tape");
+        r.run(0.1);
+        const TapeData* now = r.e.voices_[LINE].strip.tape();
+        CHECK(now != was && now != nullptr, "the strip did not take the tape that was laid on");
+        std::vector<float> back;
+        CHECK(r.e.copyTape(LINE, back) && back.size() > (size_t)(0.9 * r.fs), "what is on the strip could not be read back");
+        double a = 0.0;
+        for (size_t i = 0; i < (size_t)(0.9 * r.fs) && i < back.size(); ++i) a += (double)back[i] * back[i];
+        CHECK(a > 1.0, "what was read back from the strip is silence");
+        // a strip in record keeps its take: the loaded tape waits
+        r.hold(voiceParamId(BED, VP_WHEN)); r.run(0.05);
+        const TapeData* bedWas = r.e.voices_[BED].strip.tape();
+        r.e.loadTapeNow(BED, tone.data(), tone.size(), r.fs, 120.0f); r.run(0.1);
+        CHECK(r.e.armedVoice() == BED && r.e.voices_[BED].strip.tape() == bedWas && r.e.voices_[BED].nextTape != nullptr, "a tape laid on a strip in record did not wait for the take to end");
+        CHECK(r.finite(), "laying tapes on while playing broke the sound");
+    }
     // the same hands, with no chord control touched, give the sound v0.4 gave: bare fifths at home are the same on every scale
     {
         auto render = [](float scaleAt01) {

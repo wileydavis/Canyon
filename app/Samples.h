@@ -166,7 +166,8 @@ inline bool decode(const std::string& path, double maxSeconds, std::vector<float
 
 // Lays the folder's sounds on the voices (call before audio starts). Each line is something worth printing.
 // Returns how many voices were given a sound.
-inline int load(Engine& e, const std::string& dir, double maxSeconds, double fs, std::vector<std::string>& lines) {
+// live: Canyon is playing (the tapes are handed to the audio thread as a take is; see Engine::loadTapeNow).
+inline int load(Engine& e, const std::string& dir, double maxSeconds, double fs, std::vector<std::string>& lines, bool live = false) {
     std::error_code ec;
     std::vector<std::string> names;
     for (const auto& it : std::filesystem::directory_iterator(dir, ec)) {
@@ -207,7 +208,8 @@ inline int load(Engine& e, const std::string& dir, double maxSeconds, double fs,
         const std::string& name = names[(size_t)p[(size_t)v]];
         const Sound& s = sound[(size_t)p[(size_t)v]];
         const float bpm = tempoInName(name);
-        e.setTapeFromAudio(v, s.mono.data(), s.mono.size(), s.rate, bpm);
+        if (live) e.loadTapeNow(v, s.mono.data(), s.mono.size(), s.rate, bpm);
+        else e.setTapeFromAudio(v, s.mono.data(), s.mono.size(), s.rate, bpm);
         ++n;
         const double on = (double)s.mono.size() / s.rate;
         std::string note;

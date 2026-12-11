@@ -1,6 +1,7 @@
 // CANYON - the instrument. One object: controls in, audio out.
 #pragma once
 #include <string>
+#include <mutex>
 #include <thread>
 
 #include "Blocks.h"
@@ -192,6 +193,12 @@ public:
     // ---- tapes and worlds: call before audio starts ----
     // bpmRecorded is the tempo the audio belongs to (0 = the tempo now); tape speed follows the pulse from there.
     void setTapeFromAudio(int voice, const float* mono, size_t frames, double fileRate, float bpmRecorded = 0.0f);
+    // The same while Canyon plays: a sound from a file onto a voice's strip, from one other thread (never the audio
+    // thread; one caller at a time). The strip takes it at once, as it takes a finished take. False: there was no
+    // room to hand it over (try again), or nothing to lay on.
+    bool loadTapeNow(int voice, const float* mono, size_t frames, double fileRate, float bpmRecorded = 0.0f);
+    // What is on a voice's strip now, as sound at the engine's rate (for saving a set). Any thread but the audio thread.
+    bool copyTape(int voice, std::vector<float>& mono) const;
     bool loadReel(const std::string& dir);
     bool saveSession();
     bool loadSession();
@@ -386,6 +393,9 @@ private:
     Spsc<ClockMark, 1024> clockQ_;
     Spsc<Job, 64> jobs_;
     Spsc<Result, 64> results_;
+    struct Loaded { int voice = 0; TapeData* tape = nullptr; };
+    Spsc<Loaded, 32> loads_;                 // tapes laid on from files while it plays (loadTapeNow)
+    std::mutex offline_;                     // levelling a tape and owning it: the worker and loadTapeNow, one at a time
     std::thread worker_;
     std::atomic<bool> running_{false};
     std::vector<TapeData*> allTapes_;        // owned here, freed at shutdown (worker and setup only)

@@ -384,6 +384,68 @@ the body's own resonances). From a tenth up, RING is exactly what it was.
 The kept worlds (TRAIL, KEEP, BACK) are switched off, not yet taken out:
 `Engine::setWorlds`. Their tests still run, with them switched on.
 
+## The app (v0.6)
+
+The app is the same instrument with a window, not a second one. `Player.h`
+owns the engine, the feed, the Grid host, the recorder and the time map
+exactly as `app/Main.cpp` does, and drives them through JUCE's sound and MIDI
+in place of miniaudio's and RtMidi's. Nothing in `engine/` knows it is there,
+except for one door: `Engine::loadTapeNow`, which hands a tape made from a
+file to the audio thread the way the worker hands over a finished take, so a
+set can be laid on while it plays.
+
+The desk is SF-000's 3D stage taken over whole (`Stage`, `Parts`, at SF-000's
+build 153), and built only from the parts that stage already knows how to
+draw: plates, knobs with their rings of lights, keys (a fader's cap is a key
+that is never pressed), lamps, hollows (a fader's slot) and panes (a strip of
+tape). So the four looks, the three views and the eye are SF-000's, to the
+letter. What was changed in the copy is listed at the top of `Stage.cpp`: a
+knob's size; the case's size; a setting for the outline looks' glow; eight
+places, not two, that keep the colours of their print in the outline looks,
+and the print alone, not the ground under it; and one mend (the first frame
+of an outline look was drawn with nothing printed on it, because making that
+look's own buffers left one of them bound where the sheet's print should be).
+
+**Where things are.** The six modules sit as on the table, each 540 units
+square, 14 apart, in a case 32 larger than them on all four sides; `Desk.cpp`
+holds the case's size to that at compile time. Inside a module the controls
+are on the module's own four-column grid. A control's name is printed in
+front of it, nearer the player, because from the player's seat a knob hides
+what is behind it.
+
+**The lights** are not a second opinion. A light on the screen is what
+`Host::light` says the Grid's own is told to be, and the three things a
+module adds by itself as time passes (the bar on an EN16, WHEN's green on a
+strike, STRIKE's beat) are worked out from the same numbers the host sends
+it. In the outline looks, which have one colour, a light is filled in or it
+is not: only one that stands out is.
+
+**A tape's colour is what is on it.** Each strip is cut into 66 slices. Two
+splits, each two one-pole filters in a row, divide a slice's sound into lows
+(under 200 Hz), middle and highs (over 2.5 kHz), measured at the speed that
+stretch of tape was recorded at, so a slow pass, which has lost its top, has
+few highs to show (at a quarter speed two thirds of them, at an eighth a
+quarter). The three amounts mix the Grid's own red, green and blue, the most
+of the three deciding and the others only tinting it. Lows and highs are
+trimmed by a fraction of a decibel so that pink noise from 20 Hz to 20 kHz,
+which has as much in every octave as in the next, comes out with the three
+alike: white. That is the sense in which a colour is a balance. On the day
+outline the same hues are deepened until they stand on white. A tape never
+changes once it is made (a take makes a new one), so each is looked at once.
+
+**The hand.** A drag on a knob is counted from where the button went down
+once it has moved three points; a click is a press let go by the desk's own
+timer a moment later; a fader's cap goes to the pointer. Sounds dropped on
+the window find their voice through the same question the pointer asks, with
+the strip of tape counted as part of its voice.
+
+**Its checks** (`Canyon --check`) drive the real window: the real stage on a
+display, the real mouse handlers, the real engine run by hand in place of a
+sound card. They never turn the message loop themselves while they wait. On
+Linux, JUCE's loop loses a quit that is asked for after a callback has turned
+the loop from inside itself; the first version of the checks did, and hung
+at the end one run in three.
+
 ## Open questions for hardware
 
 Whether a helper file may send plain MIDI (the TAPE faders depend on it, and

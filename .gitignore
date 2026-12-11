@@ -9,3 +9,8 @@
 __pycache__/
 *.pyc
 .DS_Store
+# the app: JUCE (build_app.sh fetches it) and what it builds
+/JUCE/
+/build-app/
+/build-app-clang/
+/build-app-asan/
