@@ -1,0 +1,14 @@
+# Twenty seconds for watching on the screen (./canyon --play scores/screen.txt --screen):
+# a mute, a take on BED from arming to a loose fader, KEEP, a wander, BACK, CHOKE, and GEAR up to notes.
+len 24
+reel starter
+1.0   mute SNAP
+2.0   arm BED
+3.0   fader BED 0 1 2.0 lin
+7.0   set TRAIL 0.5
+7.5   keep
+9.0   turn GROUND.RETURN 20 0.5
+10.0  set TRAIL 0.02
+11.0  btn BACK
+12.0  btn CHOKE 2.0
+15.0  ramp GEAR 0.5 0.9 2

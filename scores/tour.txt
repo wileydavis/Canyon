@@ -1,0 +1,51 @@
+# A walk through the instrument, about two and a half minutes at 120 BPM (a bar is 2 s, a cycle 16 s).
+len 156
+reel starter
+input hum 110
+
+# 0-16: the world as it wakes up
+# 16-32: ENERGY to the top: the bass finds the off-beats, then everything ghosts a rung deeper
+16    ramp ENERGY 0.65 0.95 12
+30    ramp ENERGY 0.95 0.65 2
+
+# 32-48: TENSION through one cycle, then the release on the one
+32    ramp TENSION 0.2 0.85 10
+48.2  ramp TENSION 0.85 0.15 1
+
+# 48-64: WEIGHT sweeps the lows away and brings them back; LIGHT closes a little
+50    ramp WEIGHT 0.5 0.05 5
+56    ramp WEIGHT 0.05 0.5 0.4
+58    ramp LIGHT 0.5 0.2 3
+62    ramp LIGHT 0.2 0.5 2
+
+# 64-80: down into the open: one fader for density, two for how long things last and how big the room is
+64    ramp ENERGY 0.65 0.12 8
+66    ramp SPACE 0.3 0.75 8
+68    ramp MEMORY 0.5 0.72 6
+
+# 80-96: record a voice onto LINE with a two-second push, rewind, and let it play
+82    arm LINE
+83    fader LINE 0 1 2.0 wobble
+86    fader LINE 1 0 0.8 lin
+88    turn LINE.WHEN 2 0.3
+
+# 96-112: GEAR takes the high voices' loops first
+96    ramp GEAR 0.5 0.645 4
+102   ramp GEAR 0.645 0.725 3
+108   ramp GEAR 0.725 0.5 2
+
+# 112-128: back up, then lifters up for a bar and the drop
+112   ramp ENERGY 0.12 0.66 8
+114   ramp SPACE 0.75 0.35 8
+114   ramp MEMORY 0.72 0.5 6
+126   btn CHOKE 2.2
+128   btn STRIKE
+
+# 128-144: hold the snare's loop, then let it go
+130   ramp ENERGY 0.66 0.9 4
+132   turn SNAP.RETURN 30 2
+140   turn SNAP.RETURN -30 1
+
+# 144-156: out
+144   ramp ENERGY 0.9 0.0 6
+146   ramp SPACE 0.35 0.8 6

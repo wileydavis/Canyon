@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Canyon</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  html, body { margin: 0; height: 100%; background: #30302e; overflow: hidden; }
+  svg { display: block; width: 100vw; height: 100vh; user-select: none; -webkit-user-select: none;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Helvetica Neue", Arial, sans-serif; }
+  .struck { --fill: #712B13; --line: #F0997B; }
+  .sung   { --fill: #085041; --line: #5DCAA5; }
+  .all    { --fill: #444441; --line: #B4B2A9; }
+  .panel { fill: #262624; stroke: #5f5e5a; stroke-width: .6; }
+  .hair { stroke: #4a4a47; stroke-width: .6; }
+  text { fill: #b4b2a9; font-size: 12px; }
+  .mid { text-anchor: middle; }
+  .end { text-anchor: end; }
+  .cap { fill: #f0efea; font-size: 13.5px; }
+  .name { fill: #b4b2a9; font-size: 12.5px; }
+  .head { fill: #f0efea; font-size: 15px; font-weight: 500; }
+  .val { fill: #f0efea; font-size: 15px; font-weight: 500; }
+  .sub { fill: #8f8d85; font-size: 11px; }
+  .top { fill: #f0efea; font-size: 15px; }
+  .msg { fill: #b4b2a9; font-size: 13.5px; transition: fill 1.5s; }
+  .msg.old { fill: #6f6e69; }
+
+  .pill { fill: var(--fill); opacity: .4; transition: opacity .35s; }
+  .pill.hit { opacity: 1; transition: none; }
+  .voice.muted .pill { opacity: .12; }
+  .voice.muted .head { fill: #6f6e69; }
+
+  .shape { fill: var(--fill); stroke: var(--line); stroke-width: .8; }
+  .ringbg { fill: none; stroke: #3d3d3a; stroke-width: 3.5; }
+  .arc { fill: none; stroke: var(--line); stroke-width: 3.5; }
+  .ptr { stroke: var(--line); stroke-width: 1.6; stroke-linecap: round; }
+  .track { fill: #3d3d3a; }
+  .lane { fill: #1e1e1c; stroke: #4a4a47; stroke-width: .6; }
+  .wave { fill: var(--line); opacity: .75; }
+  .onset { stroke: #f0efea; stroke-width: .8; opacity: .7; }
+  .playhead { fill: #f0efea; }
+  .pick { fill: none; stroke: #f0efea; stroke-width: 1.2; }
+  .rec { fill: #E24B4A; opacity: .55; }
+
+  .ctl.dim { opacity: .45; }
+  .ctl.lit .shape { fill: var(--line); }
+  .ctl.unseen .shape { fill: none; stroke-dasharray: 3 2.5; }
+  .ctl.unseen .ptr { stroke-dasharray: 2 2; }
+  .ctl.unseen .sub { fill: #EF9F27; }
+  .ctl.alert .shape { fill: #791F1F; stroke: #F09595; }
+  .ctl.alert .arc { stroke: #E24B4A; }
+  .ctl.alert .val { fill: #F09595; }
+  .ctl.alert.lit .shape { fill: #E24B4A; }
+
+  .dot { fill: #4a4a47; }
+  .dot.on { fill: #f0efea; }
+  .dot.beat { fill: #6f6e69; }
+  .dot.beat.on { fill: #f0efea; }
+  .place { fill: none; stroke: #6f6e69; stroke-width: .8; }
+  .place.used { fill: #B4B2A9; stroke: #B4B2A9; }
+  .place.here { stroke: #f0efea; stroke-width: 1.6; }
+  .caret { fill: #f0efea; }
+  .run { fill: #6f6e69; }
+  .run.on { fill: #5DCAA5; }
+  .run.choke { fill: #E24B4A; }
+
+  .ask { fill: none; stroke: #EF9F27; stroke-width: 2; display: none; }
+  .ask.on { display: inline; animation: ask 0.9s ease-in-out infinite; }
+  @keyframes ask { 50% { opacity: .25; } }
+  #off rect { fill: #30302e; opacity: .82; }
+  #off text { fill: #f0efea; font-size: 20px; }
+</style>
+</head>
+<body>
+<svg id="s" viewBox="0 0 1200 846" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Canyon: every control and its setting"></svg>
+<script>
+(function () {
+  "use strict";
+  const L = __LAYOUT__;
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.getElementById("s");
+  function el(tag, attrs, parent, text) {
+    const e = document.createElementNS(NS, tag);
+    for (const k in attrs) e.setAttribute(k, attrs[k]);
+    if (text != null) e.textContent = text;
+    (parent || svg).appendChild(e);
+    return e;
+  }
+
+  const MW = 392, MH = 392, RING = 15, CIRC = 2 * Math.PI * RING, SWEEP = 0.75 * CIRC;
+  const C = {};      // control index -> its parts
+  const V = [];      // voice -> { groups, pills, tapes }
+  for (let i = 0; i < 8; i++) V.push({ groups: [], pills: [], tape: null, k: -1, w: null, o: null });
+  let cycle = null, trail = null;
+
+  // ---- the top line ----
+  const runDot = el("circle", { cx: 18, cy: 25, r: 5.5, class: "run" });
+  const topText = el("text", { x: 32, y: 30, class: "top" });
+  const outText = el("text", { x: 640, y: 30, class: "sub" });
+  const msgText = el("text", { x: 1194, y: 30, class: "msg end" });
+
+  // ---- the six modules ----
+  L.modules.forEach(function (m, i) {
+    const mx = 6 + (i % 3) * (MW + 6), my = 50 + Math.floor(i / 3) * (MH + 6);
+    const g = el("g", { class: m.group });
+    el("rect", { x: mx, y: my, width: MW, height: MH, rx: 8, class: "panel" }, g);
+    el("line", { x1: mx + 8, y1: my + 35, x2: mx + MW - 8, y2: my + 35, class: "hair" }, g);
+    const colX = function (c) { return mx + 55 + 94 * c; };
+
+    if (m.heads) {
+      m.heads.forEach(function (name, c) {
+        const vg = el("g", { class: "voice" }, g);
+        const pill = el("rect", { x: colX(c) - 38, y: my + 7.5, width: 76, height: 21, rx: 10.5, class: "pill" }, vg);
+        el("text", { x: colX(c), y: my + 23.5, class: "head mid" }, vg, name);
+        V[m.voices[c]].groups.push(vg);
+        V[m.voices[c]].pills.push(pill);
+      });
+    } else if (m.strip === "cycle") {
+      cycle = { text: el("text", { x: mx + 14, y: my + 23, class: "name" }, g), dots: [] };
+      for (let k = 0; k < 16; k++)
+        cycle.dots.push(el("circle", { cx: mx + 190 + k * 12 + Math.floor(k / 4) * 5, cy: my + 19, r: k % 4 === 0 ? 3.2 : 2.4, class: k % 4 === 0 ? "dot beat" : "dot" }, g));
+    } else if (m.strip === "trail") {
+      trail = { text: el("text", { x: mx + 14, y: my + 23, class: "name" }, g), places: [], x0: mx + 190, dx: 28 };
+      for (let k = 0; k < 7; k++)
+        trail.places.push(el("rect", { x: mx + 190 + k * 28 - 5, y: my + 11, width: 10, height: 10, rx: 2, class: "place" }, g));
+      trail.caret = el("path", { d: "M0 0 l4.5 6 h-9 z", class: "caret" }, g);
+      trail.y = my + 24;
+    }
+
+    let fixed = 0;
+    m.rows.forEach(function (r) { fixed += (r.kind === "knob" || r.kind === "pot") ? 89 : (r.kind === "button" ? 86 : 0); });
+    const flex = MH - 36 - fixed;
+    let top = my + 36;
+    m.rows.forEach(function (r, ri) {
+      const h = (r.kind === "knob" || r.kind === "pot") ? 89 : (r.kind === "button" ? 86 : flex);
+      if (ri > 0) el("line", { x1: mx + 8, y1: top, x2: mx + MW - 8, y2: top, class: "hair" }, g);
+      if (r.cap) el("text", { x: mx + 14, y: top + 14.5, class: "cap" }, g, r.cap);
+      r.ids.forEach(function (id, c) {
+        const cx = colX(c);
+        const cg = el("g", { class: "ctl" }, g);
+        const o = { g: cg, kind: r.kind, cls: "", val: null, sub: null };
+        if (r.names) el("text", { x: cx, y: top + 14.5, class: "name mid" }, cg, r.names[c]);
+        o.ask = el("rect", { x: cx - 45, y: top + 2, width: 90, height: h - 4, rx: 6, class: "ask" }, cg);
+        if (r.kind === "knob" || r.kind === "pot") {
+          const k = el("g", { transform: "translate(" + cx + "," + (top + 38) + ")" }, cg);
+          el("circle", { r: RING, class: "ringbg", transform: "rotate(135)", "stroke-dasharray": SWEEP.toFixed(1) + " 200" }, k);
+          o.arc = el("circle", { r: RING, class: "arc", transform: "rotate(135)", "stroke-dasharray": "0 200" }, k);
+          el("circle", { r: 9.5, class: "shape" }, k);
+          if (r.kind === "pot") o.ptr = el("line", { x1: 0, y1: -3, x2: 0, y2: -8.5, class: "ptr" }, k);
+          o.val = el("text", { x: cx, y: top + 70, class: "val mid" }, cg);
+          o.sub = el("text", { x: cx, y: top + 83, class: "sub mid" }, cg);
+        } else if (r.kind === "button") {
+          el("rect", { x: cx - 20, y: top + 21, width: 40, height: 26, rx: 5, class: "shape" }, cg);
+          o.val = el("text", { x: cx, y: top + 65, class: "val mid" }, cg);
+          o.sub = el("text", { x: cx, y: top + 78, class: "sub mid" }, cg);
+        } else {
+          const tape = r.kind === "tape";
+          const tx = tape ? cx - 13 : cx, y1 = top + 24, len = h - 74;
+          o.y0 = y1 + len; o.len = len;
+          el("rect", { x: tx - 2, y: y1, width: 4, height: len, rx: 2, class: "track" }, cg);
+          if (tape) {
+            // the strip itself beside the fader: where the sound is, where attacks begin, where the head sits
+            const lx = cx + 4, ly0 = o.y0 - 0.04 * len, ll = 0.96 * len;
+            el("rect", { x: lx, y: ly0 - ll, width: 16, height: ll, rx: 2, class: "lane" }, cg);
+            const t = { x: lx, y0: ly0, len: ll };
+            t.wave = el("path", { class: "wave", d: "" }, cg);
+            t.onsets = el("path", { class: "onset", d: "" }, cg);
+            t.rec = el("rect", { x: lx, y: ly0, width: 16, height: 0, class: "rec" }, cg);
+            t.head = el("path", { class: "playhead", d: "M0 0 l7 -4.5 v9 z" }, cg);
+            t.pick = el("circle", { cx: tx, cy: 0, r: 6.5, class: "pick", display: "none" }, cg);
+            t.fy0 = o.y0; t.flen = len;
+            V[m.voices[c]].tape = t;
+          }
+          o.cap = el("rect", { x: tx - (tape ? 13 : 15), y: o.y0 - 5.5, width: tape ? 26 : 30, height: 11, rx: 3, class: "shape" }, cg);
+          o.val = el("text", { x: cx, y: top + h - 30, class: "val mid" }, cg);
+          o.sub = el("text", { x: cx, y: top + h - 17, class: "sub mid" }, cg);
+        }
+        C[id] = o;
+      });
+      top += h;
+    });
+  });
+
+  const off = el("g", { id: "off" });
+  el("rect", { x: 0, y: 0, width: 1200, height: 846 }, off);
+  el("text", { x: 600, y: 416, class: "mid" }, off, "Canyon is not running");
+  el("text", { x: 600, y: 444, class: "sub mid", style: "font-size:13.5px" }, off, "Start it and this page picks up by itself.");
+
+  // ---- what arrives ----
+  let lastSeen = 0, msgN = -1, msgAt = 0, first = true;
+  function setText(node, s) { if (node && node.textContent !== s) { node.textContent = s; return true; } return false; }
+
+  function apply(st) {
+    lastSeen = performance.now();
+    off.style.display = "none";
+    for (let i = 0; i < st.v.length; i++) {
+      const o = C[i];
+      if (!o) continue;
+      const v = st.v[i], f = st.f[i];
+      setText(o.val, st.t[i]);
+      setText(o.sub, st.s[i]);
+      const cls = "ctl" + (f & 1 ? " unseen" : "") + (f & 2 ? " lit" : "") + (f & 4 ? " alert" : "") + (f & 8 ? " dim" : "") + (f & 16 ? " locked" : "");
+      if (cls !== o.cls) { o.g.setAttribute("class", cls); o.cls = cls; }
+      if (o.arc) o.arc.setAttribute("stroke-dasharray", (SWEEP * v).toFixed(1) + " 200");
+      if (o.ptr) o.ptr.setAttribute("transform", "rotate(" + (v * 270 - 135).toFixed(1) + ")");
+      if (o.cap) o.cap.setAttribute("y", (o.y0 - v * o.len - 5.5).toFixed(1));
+      const ask = st.ask === i ? "ask on" : "ask";
+      if (o.ask.getAttribute("class") !== ask) o.ask.setAttribute("class", ask);
+    }
+    st.voice.forEach(function (d, i) {
+      const vo = V[i];
+      if (!first && d.k !== vo.k) {
+        vo.pills.forEach(function (p) { p.setAttribute("class", "pill hit"); });
+        clearTimeout(vo.timer);
+        vo.timer = setTimeout(function () { vo.pills.forEach(function (p) { p.setAttribute("class", "pill"); }); }, 70);
+      }
+      vo.k = d.k;
+      const cls = d.m ? "voice muted" : "voice";
+      vo.groups.forEach(function (g) { if (g.getAttribute("class") !== cls) g.setAttribute("class", cls); });
+      const t = vo.tape;
+      if (!t) return;
+      const y = function (p) { return t.y0 - p * t.len; };
+      if (d.w !== vo.w) {
+        vo.w = d.w;
+        let p = "";
+        const n = d.w.length, bh = t.len / n;
+        for (let b = 0; b < n; b++) {
+          const a = d.w.charCodeAt(b) - 48;
+          if (a > 0) p += "M" + t.x + " " + (y((b + 1) / n)).toFixed(1) + "h" + (a * 16 / 9).toFixed(1) + "v" + bh.toFixed(2) + "h-" + (a * 16 / 9).toFixed(1) + "z";
+        }
+        t.wave.setAttribute("d", p);
+      }
+      const os = d.o.join(",");
+      if (os !== vo.o) {
+        vo.o = os;
+        let p = "";
+        d.o.forEach(function (q) { p += "M" + (t.x - 4) + " " + y(q).toFixed(1) + "h5"; });
+        t.onsets.setAttribute("d", p);
+      }
+      t.head.setAttribute("transform", "translate(" + (t.x + 17.5) + "," + y(d.cue).toFixed(1) + ")");
+      if (d.pick >= 0) { t.pick.setAttribute("display", "inline"); t.pick.setAttribute("cy", (t.fy0 - (0.04 + 0.96 * d.pick) * t.flen).toFixed(1)); }
+      else t.pick.setAttribute("display", "none");
+      if (d.arm === 2) {
+        const a = Math.min(d.rf, d.re), b = Math.max(d.rf, d.re);
+        t.rec.setAttribute("y", y(b).toFixed(1));
+        t.rec.setAttribute("height", Math.max(1, y(a) - y(b)).toFixed(1));
+      } else t.rec.setAttribute("height", 0);
+    });
+
+    runDot.setAttribute("class", st.top.choke ? "run choke" : (st.top.run ? "run on" : "run"));
+    if (setText(topText, st.top.line)) outText.setAttribute("x", (32 + topText.getComputedTextLength() + 26).toFixed(0));
+    setText(outText, st.top.out);
+    if (cycle) {
+      setText(cycle.text, st.top.cycle);
+      cycle.dots.forEach(function (dot, k) {
+        const base = k % 4 === 0 ? "dot beat" : "dot";
+        const c = st.top.run && k === st.top.six ? base + " on" : base;
+        if (dot.getAttribute("class") !== c) dot.setAttribute("class", c);
+      });
+    }
+    if (trail) {
+      setText(trail.text, st.trail.text);
+      trail.places.forEach(function (p, k) {
+        const c = "place" + (st.trail.used[k] ? " used" : "") + (k === st.trail.keep ? " here" : "");
+        if (p.getAttribute("class") !== c) p.setAttribute("class", c);
+      });
+      trail.caret.setAttribute("transform", "translate(" + (trail.x0 + st.trail.at * 6 * trail.dx).toFixed(1) + "," + trail.y + ")");
+    }
+    if (st.msgN !== msgN) { msgN = st.msgN; msgAt = performance.now(); setText(msgText, st.msg); msgText.setAttribute("class", "msg end"); }
+    first = false;
+  }
+
+  setInterval(function () {
+    const now = performance.now();
+    if (now - lastSeen > 2600) off.style.display = "inline";
+    if (msgAt && now - msgAt > 9000) msgText.setAttribute("class", "msg end old");
+  }, 500);
+
+  window.canyonShow = apply;   // for poking at the page from the browser's console
+  const es = new EventSource("/events");
+  es.onmessage = function (e) { try { apply(JSON.parse(e.data)); } catch (err) { console.error(err); } };
+})();
+</script>
+</body>
+</html>

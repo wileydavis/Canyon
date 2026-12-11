@@ -1,0 +1,11 @@
+# what building and playing make
+/build/
+/canyon
+/deliver/
+/out/
+/renders/
+/reel/
+/tests/
+__pycache__/
+*.pyc
+.DS_Store

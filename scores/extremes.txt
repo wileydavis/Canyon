@@ -1,0 +1,43 @@
+# one control at a time to its end, a cycle each (16 s), then home again
+len 176
+reel starter
+# GEAR all the way right: every loop melts into a note
+8     ramp GEAR 0.5 1.0 6
+22    ramp GEAR 1.0 0.5 1
+# MEMORY to the top: every loop holds
+24    ramp MEMORY 0.5 1.0 4
+38    ramp MEMORY 1.0 0.5 1
+# TENSION to the top and held past the cycle line, then STRIKE lets it go
+40    ramp TENSION 0.2 1.0 4
+58    btn STRIKE
+58.5  ramp TENSION 1.0 0.2 1
+# TOUCH soft, then hard
+64    ramp TOUCH 0.6 0.0 3
+72    ramp TOUCH 0.0 1.0 3
+79    ramp TOUCH 1.0 0.6 1
+# HEAT to the top
+80    ramp HEAT 0.35 1.0 4
+94    ramp HEAT 1.0 0.35 1
+# SPACE to the top
+96    ramp SPACE 0.3 1.0 4
+110   ramp SPACE 1.0 0.3 1
+# DRIFT to the top
+112   ramp DRIFT 0.2 1.0 4
+126   ramp DRIFT 1.0 0.2 1
+# GEAR all the way left
+128   ramp GEAR 0.5 0.0 4
+142   ramp GEAR 0.0 0.5 1
+# WEIGHT up, LIGHT up
+144   ramp WEIGHT 0.5 1.0 3
+152   ramp WEIGHT 1.0 0.5 1
+154   ramp LIGHT 0.5 1.0 3
+159   ramp LIGHT 1.0 0.5 1
+# every RETURN to the top: everything holds and blooms
+160   turn GROUND.RETURN 60 1
+160   turn KNOCK.RETURN 60 1
+160   turn SNAP.RETURN 60 1
+160   turn DUST.RETURN 60 1
+160   turn DEEP.RETURN 60 1
+160   turn BED.RETURN 60 1
+160   turn LINE.RETURN 60 1
+160   turn HAZE.RETURN 60 1

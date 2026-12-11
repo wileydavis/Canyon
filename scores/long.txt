@@ -1,0 +1,3 @@
+# the default world, untouched, for four cycles
+len 64
+reel starter

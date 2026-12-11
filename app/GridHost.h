@@ -1,0 +1,773 @@
+// CANYON - the Grid, spoken to directly. The six profiles in grid/ put a
+// small program on each module; this is the other end of their conversation.
+//
+// Why it exists: on the Grid's factory profile the numbers a control sends
+// depend on the page, on which module the USB cable is in, and the knobs are
+// counters that start again at zero with every power cycle; nothing says
+// where a fader stands until it is moved. With Canyon's profiles a module
+// says who it is, where its faders and pots stand, sends knob turns as
+// turns, and takes its lights from here. No map, no page to remember.
+//
+// The wire is SF-000's Grid frame with Canyon's own identity (see
+// grid/cywire.py), so the two instruments can each have a page of the same
+// Grid and neither hears the other. Nothing here touches MIDI ports or
+// threads: bytes in, bytes out, control events to the engine. Main.cpp does
+// the plumbing; tools/tests.cpp and grid/tests drive this as it stands.
+#pragma once
+#include <array>
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <initializer_list>
+#include <mutex>
+#include <random>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../engine/Engine.h"
+#include "GridWire.h"
+#include "Surface.h"
+
+namespace canyon {
+namespace grid {
+using namespace gridwire;
+
+// ---------------------------------------------------------------------------
+// The frame:  F0 7D 43 59 | version | op | role | session(3) | seq(2) | length | payload | check | F7
+// ---------------------------------------------------------------------------
+struct Frame {
+    int op = 0, role = 0, session = 0, seq = 0, length = 0;
+    std::array<uint8_t, kMaxPayload> payload{};
+};
+
+inline bool startsAs(const uint8_t* d, size_t size, const uint8_t id[3]) {
+    return d != nullptr && size >= 4 && d[0] == 0xF0 && d[1] == id[0] && d[2] == id[1] && d[3] == id[2];
+}
+inline bool isCanyon(const uint8_t* d, size_t size) { return startsAs(d, size, kId); }
+inline bool isSf000(const uint8_t* d, size_t size) { return startsAs(d, size, kSf000Id); }
+
+// A whole, sound frame, or nothing. With version given, a frame of another protocol version still decodes.
+inline bool decode(const uint8_t* d, size_t size, Frame& f, int* version = nullptr) {
+    if (!isCanyon(d, size) || size < 15 || size > (size_t)kMaxFrame || d[size - 1] != 0xF7) return false;
+    for (size_t i = 1; i + 1 < size; ++i) if (d[i] > 127) return false;
+    const int len = d[12];
+    if (len > kMaxPayload || size != (size_t)(15 + len)) return false;
+    int c = 0;
+    for (int i = 4; i <= 12 + len; ++i) c += d[i];
+    if ((c & 127) != d[13 + len]) return false;
+    if (version != nullptr) *version = d[4];
+    else if (d[4] != kVersion) return false;
+    f.op = d[5]; f.role = d[6];
+    f.session = d[7] | (d[8] << 7) | (d[9] << 14);
+    f.seq = d[10] | (d[11] << 7);
+    f.length = len;
+    for (int i = 0; i < len; ++i) f.payload[(size_t)i] = d[13 + i];
+    return true;
+}
+
+// out must hold kMaxFrame bytes. Returns the frame's length.
+inline int encode(const Frame& f, uint8_t* o) {
+    const int len = f.length < 0 ? 0 : (f.length > kMaxPayload ? kMaxPayload : f.length);
+    int n = 0;
+    o[n++] = 0xF0; o[n++] = kId[0]; o[n++] = kId[1]; o[n++] = kId[2];
+    o[n++] = (uint8_t)kVersion;
+    o[n++] = (uint8_t)(f.op & 127);
+    o[n++] = (uint8_t)(f.role & 127);
+    o[n++] = (uint8_t)(f.session & 127); o[n++] = (uint8_t)((f.session >> 7) & 127); o[n++] = (uint8_t)((f.session >> 14) & 127);
+    o[n++] = (uint8_t)(f.seq & 127); o[n++] = (uint8_t)((f.seq >> 7) & 127);
+    o[n++] = (uint8_t)len;
+    for (int i = 0; i < len; ++i) o[n++] = (uint8_t)(f.payload[(size_t)i] & 127);
+    int c = 0;
+    for (int i = 4; i < n; ++i) c += o[i];
+    o[n++] = (uint8_t)(c & 127);
+    o[n++] = 0xF7;
+    return n;
+}
+
+inline const char* opName(int op) {
+    switch (op) {
+        case opHello: return "HELLO"; case opObserve: return "OBSERVE"; case opReady: return "READY";
+        case opInput: return "INPUT"; case opBeat: return "BEAT"; case opWelcome: return "WELCOME";
+        case opReject: return "REJECT"; case opFeedback: return "FEEDBACK"; case opAck: return "ACK";
+        case opResync: return "RESYNC"; default: return "?";
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The host
+// ---------------------------------------------------------------------------
+class Host {
+public:
+    using Bytes = std::vector<uint8_t>;
+
+    // Where control events go (the engine). Called with this host's lock held: it must not call back in.
+    std::function<void(const ControlEvent&)> control;
+    // A line worth a human's eye. Same rule.
+    std::function<void(const std::string&)> say;
+    // Detents for the whole turn of a continuous knob, turned without hurry. A hand in a hurry gets up to three
+    // times as far for each (SF-000's law, so the same knobs feel the same in both instruments).
+    float knobCounts = 80.0f;
+
+    explicit Host(const std::vector<Control>& surface) {
+        for (auto& m : turnId_) m.fill(-1);
+        for (auto& m : pushId_) m.fill(-1);
+        for (auto& m : absId_) m.fill(-1);
+        for (auto& m : btnId_) m.fill(-1);
+        for (const Control& c : surface) {
+            if (c.module < 0 || c.module >= kRoles || c.element < 0 || c.element >= 16) continue;
+            switch (c.kind) {
+                case K_TURN: turnId_[(size_t)c.module][(size_t)c.element] = c.id; break;
+                case K_PUSH: pushId_[(size_t)c.module][(size_t)c.element] = c.id; break;
+                case K_ABS: absId_[(size_t)c.module][(size_t)c.element] = c.id; break;
+                case K_BUTTON: btnId_[(size_t)c.module][(size_t)c.element] = c.id; break;
+            }
+        }
+        wrote_.fill(-1);
+        wroteAt_.fill(-1.0e9);
+        placeSaid_.fill(-1);
+        std::random_device rd;
+        rng_.seed(rd() ^ 0xCA17B0u);
+    }
+
+    // ---- lifecycle -----------------------------------------------------------------------------
+    // Canyon has just started listening: every module on Canyon's page is asked to say HELLO now.
+    void begin(double now) {
+        std::lock_guard<std::mutex> g(m_);
+        (void)now;
+        stopping_ = false;
+        reply(kAllRoles, opResync, {}, 0, 0);
+    }
+    // Canyon is stopping: every hold is let go, and the modules are told, so their lights fall at once.
+    void end() {
+        std::lock_guard<std::mutex> g(m_);
+        for (int r = 0; r < kRoles; ++r) { letGo(r, 0.0); lease_[(size_t)r] = Lease(); }
+        stopping_ = true;
+        reply(kAllRoles, opResync, {}, 0, 0);
+    }
+
+    // ---- from the Grid (the MIDI thread) --------------------------------------------------------
+    // A SysEx message. True if it was addressed as Canyon's (whole or broken); anything else is not ours.
+    bool receive(const uint8_t* d, size_t size, double now) {
+        if (isSf000(d, size)) {
+            std::lock_guard<std::mutex> g(m_);
+            sawSf000();
+            return false;
+        }
+        if (!isCanyon(d, size)) return false;
+        Frame f;
+        int version = 0;
+        std::lock_guard<std::mutex> g(m_);
+        if (!decode(d, size, f, &version)) { ++dropped_; return true; }
+        if (!stopping_) take(f, version, now);
+        return true;
+    }
+
+    // A plain controller. True if it was one of the eight TAPE faders of a module that is in (see grid/canyon.lua:
+    // those send every step as it happens, because a take is drawn from those moments).
+    bool plain(int channel, int number, int value, double now) {
+        if (channel != kTapeChannel || number < kTapeCc || number >= kTapeCc + kVoices) return false;
+        std::lock_guard<std::mutex> g(m_);
+        const int voice = number - kTapeCc, r = voice < 4 ? 0 : 2, e = 4 + (voice & 3);
+        const Lease& L = lease_[(size_t)r];
+        if (!L.held || !L.ready) return false;      // none of ours is saying so: leave it to the map
+        move(r, e, value & 127, now);
+        return true;
+    }
+
+    // ---- the service (one thread, every few milliseconds) ---------------------------------------
+    // Lets go of modules that have fallen silent, works out the lights, and hands over every frame waiting to be
+    // sent, in order. shown is the engine's newest picture of itself (null until there is one).
+    void service(double now, const Shown* shown, std::vector<Bytes>& out) {
+        std::lock_guard<std::mutex> g(m_);
+        if (shown != nullptr) { shown_ = *shown; haveShown_ = true; }
+        if (!stopping_) {
+            std::string gone;
+            int goneN = 0;
+            for (int r = 0; r < kRoles; ++r) {
+                Lease& L = lease_[(size_t)r];
+                if (!L.held || now - L.heard <= kExpiry) continue;
+                letGo(r, now);
+                L = Lease();
+                gone += (goneN++ ? ", " : "") + std::string(kRoleTable[r].name);
+            }
+            if (goneN > 0) {
+                if (heldCount() == 0) tell("the Grid has gone quiet (on another page, or unplugged): everything it held is let go, and Canyon plays on.");
+                else tell("gone quiet: " + gone + ". What it held is let go.");
+                sf000Said_ = false;
+            }
+            if (!joined_.empty() && now - joinedAt_ > 0.3) announce();
+            if (haveShown_) {
+                lookAtTapes();
+                for (int q = 0, sent = 0; q < kRoles && sent < kFeedsPerService; ++q) {
+                    const int r = (feedTurn_ + q) % kRoles;
+                    Lease& L = lease_[(size_t)r];
+                    if (!L.held || !L.ready) continue;
+                    if (!L.feedAll && L.fedAt >= 0.0 && now - L.fedAt < kFeedGap) continue;
+                    const bool all = L.feedAll;
+                    L.feedAll = false;
+                    if (feed(r, all, now)) { ++sent; feedTurn_ = (r + 1) % kRoles; }
+                }
+            }
+        }
+        for (auto& b : pending_) out.push_back(std::move(b));
+        pending_.clear();
+    }
+
+    // ---- what is known --------------------------------------------------------------------------
+    int modulesIn() { std::lock_guard<std::mutex> g(m_); int n = 0; for (const auto& L : lease_) n += (L.held && L.ready) ? 1 : 0; return n; }
+    bool in(int role) { std::lock_guard<std::mutex> g(m_); return role >= 0 && role < kRoles && lease_[(size_t)role].held && lease_[(size_t)role].ready; }
+    int page(int role) { std::lock_guard<std::mutex> g(m_); return role >= 0 && role < kRoles && lease_[(size_t)role].held ? lease_[(size_t)role].page : -1; }
+    int session(int role) { std::lock_guard<std::mutex> g(m_); return role >= 0 && role < kRoles ? lease_[(size_t)role].session : 0; }
+    bool caught(int role, int element) { std::lock_guard<std::mutex> g(m_); return lease_[(size_t)role].ctl[(size_t)element].caught; }
+    // what the light of an element was last told to be: (state, level), or (-1, -1)
+    std::pair<int, int> fed(int role, int element) { std::lock_guard<std::mutex> g(m_); const Ctl& c = lease_[(size_t)role].ctl[(size_t)element]; return {c.fedState, c.fedLevel}; }
+    long dropped() { std::lock_guard<std::mutex> g(m_); return dropped_; }
+
+    // One line saying what a SysEx message is, for --monitor. Empty if it is neither instrument's.
+    static std::string describe(const uint8_t* d, size_t size) {
+        char b[200];
+        if (isSf000(d, size)) return "an SF-000 frame (the Grid is on an SF-000 page)";
+        if (!isCanyon(d, size)) return "";
+        Frame f;
+        int version = 0;
+        if (!decode(d, size, f, &version)) return "a Canyon frame, broken (dropped)";
+        const char* who = f.role >= 0 && f.role < kRoles ? kRoleTable[f.role].name : (f.role == kAllRoles ? "all" : "?");
+        const auto& p = f.payload;
+        if (f.op == opHello && f.length == 15)
+            std::snprintf(b, sizeof b, "HELLO    %-11s page %d, at column %d row %d, revision %d%s", who, p[11] + 1, p[13] - 64, -(p[14] - 64), p[5], (p[12] & kHelloTapePlain) ? ", tapes plain" : "");
+        else if (f.op == opInput && f.length == 3) {
+            const int cc = p[1], v = p[2];
+            const int mod = f.role >= 0 && f.role < kRoles ? (int)kRoleTable[f.role].module : -1;
+            if (cc >= kTurnCc && cc < kTurnCc + 16 && mod != modPBF4) std::snprintf(b, sizeof b, "INPUT    %-11s knob %d turned %+d", who, cc - kTurnCc + 1, v < 64 ? v : v - 128);
+            else if (cc >= kPotCc && cc < kPotCc + 4) std::snprintf(b, sizeof b, "INPUT    %-11s pot %d at %d", who, cc - kPotCc + 1, v);
+            else if (cc >= kMoveCc && cc < kMoveCc + 4) std::snprintf(b, sizeof b, "INPUT    %-11s fader %d at %d", who, cc - kMoveCc + 1, v);
+            else if (cc >= kPressCc && cc < kPressCc + 16) std::snprintf(b, sizeof b, "INPUT    %-11s %s %d %s", who, mod == modPBF4 ? "button" : "knob", cc - kPressCc + 1, v >= 64 ? "pressed" : "let go");
+            else std::snprintf(b, sizeof b, "INPUT    %-11s %d %d", who, cc, v);
+        }
+        else if (f.op == opObserve) std::snprintf(b, sizeof b, "OBSERVE  %-11s %d places", who, f.length > 0 ? p[0] : 0);
+        else std::snprintf(b, sizeof b, "%-8s %-11s", opName(f.op), who);
+        return b;
+    }
+
+    // Timing, as the profiles and SF-000's host have it.
+    static constexpr double kExpiry = kHostExpiryMs / 1000.0;   // a module silent this long has gone
+    static constexpr double kFeedGap = 0.060;                   // at most one frame of lights to a module in this long
+    static constexpr int kFeedsPerService = 2;                  // and to at most this many modules in one service
+
+private:
+    struct Ctl {
+        int phys = -1;              // a fader or pot: where it stands, as last heard (0..127; -1: not yet)
+        bool caught = false;        //   the hand has it: its moves are passed on
+        bool down = false;          // a press passed on and not yet let go
+        double lastTurn = -1.0e9;   // an encoder: when it last turned
+        int fedState = -1, fedLevel = -1;   // what its light was last told
+    };
+    struct Lease {
+        bool held = false, ready = false, feedAll = false;
+        bool tapePlain = false, strangerSaid = false;
+        int stale = 0;                  // frames that came with a number already used
+        double staleAt = -1.0e9;
+        int session = 0, pseq = -1, hseq = 0, page = 0, x = 0, y = 0, rot = 0;
+        long long instance = 0;
+        double heard = 0.0, fedAt = -1.0;
+        std::array<Ctl, 16> ctl{};
+    };
+    struct Heard { long long instance = -1; int place[2] = {-1, -1}; double at[2] = {-1.0e9, -1.0e9}; };   // where a profile has said HELLO from
+    struct TapeView { const TapeData* t = nullptr; std::array<uint8_t, 128> env{}; std::vector<float> onsets; };
+
+    static char kindOf(int r, int e) {
+        const char* k = kKinds[(int)kRoleTable[r].module];
+        return e >= 0 && e < (int)std::strlen(k) ? k[e] : 0;
+    }
+    static int elements(int r) { return (int)std::strlen(kKinds[(int)kRoleTable[r].module]); }
+    static bool isTape(int id) { return id >= 0 && id < kVoices * VP_COUNT && (id % VP_COUNT) == VP_TAPE; }
+    int heldCount() const { int n = 0; for (const auto& L : lease_) n += L.held ? 1 : 0; return n; }
+    void tell(const std::string& line) { if (say) say(line); }
+    void emit(const ControlEvent& e) { if (control) control(e); }
+
+    // ---- frames out ----------------------------------------------------------------------------
+    void push(const Frame& f) {
+        Bytes b((size_t)kMaxFrame);
+        b.resize((size_t)encode(f, b.data()));
+        pending_.push_back(std::move(b));
+    }
+    void reply(int role, int op, std::initializer_list<int> payload, int session, int seq) {
+        Frame f;
+        f.op = op; f.role = role; f.session = session; f.seq = seq;
+        for (int v : payload) if (f.length < kMaxPayload) f.payload[(size_t)f.length++] = (uint8_t)(v & 127);
+        push(f);
+    }
+
+    // ---- frames in -----------------------------------------------------------------------------
+    void take(const Frame& f, int version, double now) {
+        const auto& p = f.payload;
+        if (version != kVersion) {
+            // a profile of another protocol: told so, and nothing else
+            if (f.op == opHello && f.length >= 5) {
+                reply(f.role, opReject, {p[0], p[1], p[2], p[3], p[4], rjProtocolVersion}, 0, 0);
+                if (!versionSaid_) { versionSaid_ = true; tell("a module is speaking another version of Canyon's Grid protocol: load the profiles that came with this Canyon (grid/profiles)."); }
+            }
+            return;
+        }
+        if (f.op == opHello) { hello(f, now); return; }
+        if (f.op >= 64 || f.role < 0 || f.role >= kRoles) return;      // a host's frame, heard back; or no such module
+        const int r = f.role;
+        Lease& L = lease_[(size_t)r];
+        // a module still beating in a session this Canyon does not know (Canyon was restarted): asked to say HELLO now
+        if (!L.held && f.op == opBeat && f.session != 0) { reply(r, opResync, {}, 0, 0); return; }
+        if (!L.held || f.session != L.session) return;                 // another session's: stale
+        if (L.pseq >= 0) {
+            const int d = (f.seq - L.pseq) & 16383;
+            if (d == 0 || d >= kSeqWindow) {                           // old, or said twice
+                // One module never says a number twice. Two that were both let in on one profile (the second was
+                // loaded while Canyon ran) each count for themselves, and collide all the time.
+                if (now - L.staleAt > 6.0) { L.staleAt = now; L.stale = 0; }
+                if (++L.stale >= 4) twice(r, nullptr, now);
+                return;
+            }
+        }
+        L.pseq = f.seq;
+        L.heard = now;
+        switch (f.op) {
+            case opObserve: {
+                const int n = f.length > 0 ? p[0] : 0;
+                if (f.length != 1 + 2 * n) return;
+                for (int i = 0; i < n; ++i) {
+                    const int e = p[(size_t)(1 + 2 * i)], v = p[(size_t)(2 + 2 * i)];
+                    if (e >= elements(r)) continue;
+                    const char k = kindOf(r, e);
+                    if (k == 'f' || k == 'p') stands(r, e, v, now);
+                    // (a press held as the module came in was never passed on as a press: its let-go will find
+                    // nothing down and be dropped, so it does nothing either)
+                }
+                return;
+            }
+            case opReady:
+                if (!L.ready) {
+                    L.ready = true;
+                    L.feedAll = true;
+                    twiceSaid_[(size_t)r] = false;
+                    joined_.push_back(r);
+                    joinedAt_ = now;
+                    sf000Said_ = false;
+                    places();
+                }
+                return;
+            case opInput:
+                if (L.ready && f.length == 3 && p[0] == r) input(r, p[1], p[2], now);
+                return;
+            case opBeat:
+                L.hseq = (L.hseq + 1) & 16383;
+                reply(r, opAck, {}, L.session, L.hseq);
+                return;
+            default: return;
+        }
+    }
+
+    void hello(const Frame& f, double now) {
+        const auto& p = f.payload;
+        if (f.length != 15) return;
+        const long long inst = (long long)p[0] | ((long long)p[1] << 7) | ((long long)p[2] << 14) | ((long long)p[3] << 21) | ((long long)p[4] << 28);
+        auto refuse = [&](int why) { reply(f.role, opReject, {p[0], p[1], p[2], p[3], p[4], why}, 0, 0); };
+        const int r = f.role;
+        if (r < 0 || r >= kRoles) { refuse(rjUnknownRole); return; }
+        Lease& L = lease_[(size_t)r];
+        const char* name = kRoleTable[r].name;
+        if (p[5] != kProfileRevision || p[10] != (int)kRoleTable[r].module) {
+            refuse(rjProfileMismatch);
+            if (!mismatchSaid_[(size_t)r]) {
+                mismatchSaid_[(size_t)r] = true;
+                char b[200];
+                std::snprintf(b, sizeof b, "%s: its profile is revision %d and this Canyon speaks revision %d. Load the profiles that came with this Canyon (grid/profiles).", name, (int)p[5], kProfileRevision);
+                tell(b);
+            }
+            return;
+        }
+        const int x = p[13] - 64, y = p[14] - 64;
+        const bool alive = L.held && now - L.heard <= kExpiry;
+        if (alive && L.instance != inst) {
+            // another module's profile says it is this one: refused, and it shows FAULT
+            refuse(rjRoleTaken);
+            if (!L.strangerSaid) { L.strangerSaid = true; tell(std::string(name) + ": a second module says it is the " + name + " too, and is refused. One of the two has the wrong profile."); }
+            return;
+        }
+        // One profile on two modules. They cannot be told apart on the wire (same module name, same instance), so
+        // neither can be let in: both are refused, and both blink red until one of them is given its own profile.
+        // The giveaway is the same profile saying HELLO from two places within moments. (A Grid whose cable was
+        // moved also comes back from other places, since every place is counted from the cabled module, but then
+        // the old place is never heard from again.)
+        Heard& H = heard_[(size_t)r];
+        if (H.instance != inst) { H = Heard(); H.instance = inst; }
+        const int place = (x + 64) * 128 + (y + 64);
+        if (place == H.place[0]) H.at[0] = now;
+        else if (place == H.place[1]) H.at[1] = now;
+        else { const int k = H.at[0] <= H.at[1] ? 0 : 1; H.place[k] = place; H.at[k] = now; }
+        if (H.place[0] >= 0 && H.place[1] >= 0 && now - std::min(H.at[0], H.at[1]) < 3.0) { twice(r, p.data(), now); return; }
+        if (L.held) letGo(r, now);          // the same module again (a new page, a restart): what it held is let go
+        L = Lease();
+        L.held = true; L.instance = inst; L.page = p[11]; L.rot = p[12] & 3; L.tapePlain = (p[12] & kHelloTapePlain) != 0;
+        L.x = x; L.y = y;
+        L.pseq = f.seq; L.heard = now;
+        L.session = 1 + (int)(rng_() % ((1u << 21) - 1u));
+        const uint32_t hash = (uint32_t)(p[6] | (p[7] << 7) | (p[8] << 14) | (p[9] << 21));
+        if (hash != kRoleTable[r].hash && !hashSaid_[(size_t)r]) {
+            hashSaid_[(size_t)r] = true;
+            tell(std::string(name) + ": its helper is not the one this Canyon was built with (an edited or older profile). It is let in; if anything misbehaves, load grid/profiles again.");
+        }
+        Frame w;
+        w.op = opWelcome; w.role = r; w.session = L.session; w.seq = L.hseq = 1;
+        for (int i = 0; i < 5; ++i) w.payload[(size_t)w.length++] = p[(size_t)i];
+        push(w);
+    }
+
+    // ---- the engine's side of a fader or pot ----------------------------------------------------
+    // Has the engine a value for this control that came from a hand?
+    bool known(int id) const { return wrote_[(size_t)id] >= 0 || (haveShown_ && shown_.seen[id] != 0); }
+    // That value, as a fader counts (0..127).
+    int target(int id, double now) const {
+        if (wrote_[(size_t)id] >= 0 && now - wroteAt_[(size_t)id] < 0.15) return wrote_[(size_t)id];   // (the engine's picture may not show it yet)
+        if (haveShown_ && shown_.seen[id] != 0) return (int)std::lround(clampf(shown_.value[id], 0.0f, 1.0f) * 127.0f);
+        return wrote_[(size_t)id];
+    }
+    void write(int id, int v, double now) {
+        wrote_[(size_t)id] = v;
+        wroteAt_[(size_t)id] = now;
+        ControlEvent e;
+        e.type = ControlEvent::Abs; e.id = (int16_t)id; e.value = (float)v / 127.0f; e.time = now;
+        emit(e);
+    }
+
+    // Where a fader or pot stands as its module comes in. The first time Canyon hears of a control, that is its
+    // value: the instrument is where the hands are. If Canyon already holds a value from a hand and the control
+    // comes back somewhere else (the Grid has been on another page, where the same fader was something else),
+    // nothing jumps: it waits to be brought back through that value, and its light says which way.
+    void stands(int r, int e, int v, double now) {
+        Ctl& c = lease_[(size_t)r].ctl[(size_t)e];
+        c.phys = v;
+        const int id = absId_[(size_t)r][(size_t)e];
+        if (id < 0) return;
+        if (!known(id)) { c.caught = true; write(id, v, now); }
+        else c.caught = std::abs(v - target(id, now)) <= 1;
+    }
+
+    // A fader or pot has moved.
+    void move(int r, int e, int v, double now) {
+        Ctl& c = lease_[(size_t)r].ctl[(size_t)e];
+        const int id = absId_[(size_t)r][(size_t)e];
+        if (id < 0) return;
+        const int was = c.phys;
+        c.phys = v;
+        // a strip in record takes its fader from wherever it is: the fader is the transport now
+        if (!c.caught && isTape(id) && haveShown_ && shown_.armed == id / VP_COUNT) c.caught = true;
+        if (!c.caught) {
+            const int t = target(id, now);
+            const bool near = std::abs(v - t) <= 1;
+            const bool crossed = was >= 0 && ((was - t) < 0) != ((v - t) < 0);
+            if (!near && !crossed) return;
+            c.caught = true;
+        }
+        write(id, v, now);
+    }
+
+    void input(int r, int cc, int v, double now) {
+        const int mod = (int)kRoleTable[r].module;
+        int e = -1, what = 0;                   // 1 turn, 2 press, 3 move
+        if (mod == modEF44) {
+            if (cc >= kTurnCc && cc < kTurnCc + 4) { e = cc - kTurnCc; what = 1; }
+            else if (cc >= kPressCc && cc < kPressCc + 4) { e = cc - kPressCc; what = 2; }
+            else if (cc >= kMoveCc && cc < kMoveCc + 4) { e = 4 + cc - kMoveCc; what = 3; }
+        } else if (mod == modEN16) {
+            if (cc >= kTurnCc && cc < kTurnCc + 16) { e = cc - kTurnCc; what = 1; }
+            else if (cc >= kPressCc && cc < kPressCc + 16) { e = cc - kPressCc; what = 2; }
+        } else {
+            if (cc >= kPotCc && cc < kPotCc + 4) { e = cc - kPotCc; what = 3; }
+            else if (cc >= kMoveCc && cc < kMoveCc + 4) { e = 4 + cc - kMoveCc; what = 3; }
+            else if (cc >= kPressCc && cc < kPressCc + 4) { e = 8 + cc - kPressCc; what = 2; }
+        }
+        if (e < 0) return;
+        Lease& L = lease_[(size_t)r];
+        Ctl& c = L.ctl[(size_t)e];
+        if (what == 3) {
+            if (isTape(absId_[(size_t)r][(size_t)e]) && !framesSaid_[(size_t)r]) {
+                framesSaid_[(size_t)r] = true;
+                tell(std::string(kRoleTable[r].name) + ": its TAPE faders are arriving in 40 ms frames, not step by step (this module's firmware would not send plain MIDI). They play; a take made this way wobbles more than the hand did.");
+            }
+            move(r, e, v, now);
+            return;
+        }
+        if (what == 1) {
+            const int delta = v < 64 ? v : v - 128;
+            const int id = turnId_[(size_t)r][(size_t)e];
+            if (delta == 0 || id < 0) return;
+            ControlEvent ev;
+            ev.type = ControlEvent::EncTicks; ev.id = (int16_t)id; ev.time = now;
+            if (Engine::paramIsStepped(id)) {
+                // A ladder: each detent felt is one rung, however fast they came. (The pulse counts in beats a minute.)
+                if (id == globalParamId(GP_PULSE)) { ev.value = (float)delta; emit(ev); }
+                else for (int i = 0; i < std::abs(delta); ++i) { ev.value = delta > 0 ? 1.0f : -1.0f; emit(ev); }
+                return;
+            }
+            // A module sends an encoder's turns at most once in 40 ms, summed: three or more in one frame are a fast
+            // turn, as three detents 30 ms apart would be.
+            const double dt = now - c.lastTurn;
+            c.lastTurn = now;
+            const int mult = (dt < 0.030 || std::abs(delta) >= 3) ? 3 : (dt < 0.080 ? 2 : 1);
+            ev.value = (float)(delta * mult) * 127.0f / (knobCounts > 8.0f ? knobCounts : 80.0f);
+            emit(ev);
+            return;
+        }
+        const bool down = v >= 64;
+        if (down == c.down) return;             // an edge said twice; or the let-go of a press that was down as the module came
+        c.down = down;
+        press(r, e, down, now);
+    }
+
+    void press(int r, int e, bool down, double now) {
+        ControlEvent ev;
+        ev.down = down ? 1 : 0; ev.time = now;
+        if (pushId_[(size_t)r][(size_t)e] >= 0) { ev.type = ControlEvent::EncPush; ev.id = (int16_t)pushId_[(size_t)r][(size_t)e]; emit(ev); }
+        else if (btnId_[(size_t)r][(size_t)e] >= 0) { ev.type = ControlEvent::Btn; ev.id = (int16_t)btnId_[(size_t)r][(size_t)e]; emit(ev); }
+    }
+
+    // The same profile is on two modules: both refused (they share the one name the refusal can be sent to).
+    void twice(int r, const uint8_t* instance5, double now) {
+        Lease& L = lease_[(size_t)r];
+        uint8_t i5[5];
+        for (int i = 0; i < 5; ++i) i5[i] = instance5 ? instance5[i] : (uint8_t)((L.instance >> (7 * i)) & 127);
+        reply(r, opReject, {i5[0], i5[1], i5[2], i5[3], i5[4], rjRoleTaken}, 0, 0);
+        if (L.held) { letGo(r, now); L = Lease(); }
+        if (!twiceSaid_[(size_t)r]) {
+            twiceSaid_[(size_t)r] = true;
+            tell(std::string(kRoleTable[r].name) + ": the same profile is on two modules. Neither can be let in: both blink red until each has its own (grid/profiles has one for each of the six).");
+        }
+        // (once both are refused each asks again every second, from its own place, and is refused again)
+        Heard& H = heard_[(size_t)r];
+        if (!instance5) { H.place[0] = 0; H.place[1] = 1; H.at[0] = H.at[1] = now; }
+    }
+
+    // Whatever a module held down is let go: it has gone, or come again.
+    void letGo(int r, double now) {
+        Lease& L = lease_[(size_t)r];
+        for (int e = 0; e < 16; ++e) {
+            Ctl& c = L.ctl[(size_t)e];
+            if (!c.down) continue;
+            c.down = false;
+            press(r, e, false, now);
+        }
+    }
+
+    // ---- things worth saying -------------------------------------------------------------------
+    void announce() {
+        std::string names;
+        int page = -1, in = 0, waiting = 0;
+        bool pages = true, frames = false;
+        for (size_t i = 0; i < joined_.size(); ++i) {
+            const int r = joined_[i];
+            const Lease& L = lease_[(size_t)r];
+            names += (i ? ", " : "") + std::string(kRoleTable[r].name);
+            if (page < 0) page = L.page; else if (page != L.page) pages = false;
+            if ((r == 0 || r == 2) && L.held && !L.tapePlain) frames = true;
+            for (int e = 0; e < elements(r); ++e) if (L.held && L.ctl[(size_t)e].phys >= 0 && !L.ctl[(size_t)e].caught) ++waiting;
+        }
+        for (const auto& L : lease_) in += (L.held && L.ready) ? 1 : 0;
+        char at[32] = "", n[48];
+        if (pages && page >= 0) std::snprintf(at, sizeof at, " (page %d)", page + 1);
+        if (in == kRoles && (int)joined_.size() == kRoles && !everAll_)
+            tell(std::string("hands: all six modules are in on Canyon's own profiles") + at + ". Every control is live where it stands; no map is needed.");
+        else if (in == kRoles && (int)joined_.size() == kRoles) tell(std::string("hands: the Grid is back: all six modules are in") + at + ".");
+        else if (in == kRoles) tell("hands: " + names + " back in" + at + ". All six are in.");
+        else { std::snprintf(n, sizeof n, " %d of 6 are in.", in); tell("hands: " + names + (joined_.size() > 1 ? " have come in" : " has come in") + at + "." + n); }
+        if (in == kRoles) everAll_ = true;
+        if (waiting > 0) {
+            std::snprintf(n, sizeof n, "%d", waiting);
+            tell(std::string("       ") + n + (waiting == 1 ? " fader or pot stands" : " faders and pots stand") + " somewhere else than when Canyon last heard: each waits, its light ramping the way to go, until it is brought back.");
+        }
+        if (frames) tell("       (a TAPE module reports it cannot send plain MIDI: its faders will come in 40 ms frames, and takes will be rougher)");
+        joined_.clear();
+    }
+
+    // Every module says where it sits, counted from the one the cable is in. Whatever that origin is, the six
+    // belong in fixed places relative to each other: one that disagrees with the rest has another module's profile.
+    void places() {
+        int n = 0, bestN = 0, bx = 0, by = 0;
+        for (int r = 0; r < kRoles; ++r) {
+            const Lease& L = lease_[(size_t)r];
+            if (!L.held) continue;
+            ++n;
+            const int dx = L.x - kRoleTable[r].col, dy = L.y + kRoleTable[r].row;
+            int votes = 0;
+            for (int q = 0; q < kRoles; ++q) {
+                const Lease& Q = lease_[(size_t)q];
+                if (Q.held && Q.x - kRoleTable[q].col == dx && Q.y + kRoleTable[q].row == dy) ++votes;
+            }
+            if (votes > bestN) { bestN = votes; bx = dx; by = dy; }
+        }
+        if (n < 3 || bestN * 2 <= n) return;        // too few to say who is right
+        for (int r = 0; r < kRoles; ++r) {
+            Lease& L = lease_[(size_t)r];
+            if (!L.held) continue;
+            const int col = L.x - bx, row = -(L.y - by);
+            if (col == kRoleTable[r].col && row == kRoleTable[r].row) continue;
+            const int code = (col + 64) * 128 + (row + 64);
+            if (placeSaid_[(size_t)r] == code) continue;         // (said already, for this place)
+            placeSaid_[(size_t)r] = code;
+            std::string where = "somewhere it does not belong";
+            for (int q = 0; q < kRoles; ++q) if (kRoleTable[q].col == col && kRoleTable[q].row == row) where = std::string("where the ") + kRoleTable[q].name + " belongs";
+            tell(std::string("check: the ") + kRoleTable[r].name + " profile is on the module that sits " + where + ", going by where the modules say they are. Its controls will be another module's.");
+        }
+    }
+
+    void sawSf000() {
+        if (sf000Said_ || heldCount() > 0) return;
+        sf000Said_ = true;
+        tell("the Grid is speaking to SF-000: it is on an SF-000 page. The side button changes page; Canyon's profiles answer on theirs.");
+    }
+
+    // ---- lights --------------------------------------------------------------------------------
+    static int level(float v) { return 4 + (int)std::lround(clampf(v, 0.0f, 1.0f) * 40.0f); }
+
+    // A strip as one light can tell it: how much sound is where, and where its attacks are.
+    void lookAtTapes() {
+        for (int v = 0; v < kVoices; ++v) {
+            TapeView& w = view_[(size_t)v];
+            const TapeData* t = shown_.tape[v];
+            if (t == w.t) continue;
+            w.t = t;
+            w.env.fill(0);
+            w.onsets.clear();
+            const int bins = (int)w.env.size();
+            if (t == nullptr || t->n <= bins || (int)t->sig.size() < t->n) continue;
+            std::array<float, 128> peak{};
+            float top = 0.0f;
+            for (int b = 0; b < bins; ++b) {
+                const int a = (int)((long long)t->n * b / bins), z = (int)((long long)t->n * (b + 1) / bins);
+                for (int i = a; i < z; i += 3) peak[(size_t)b] = std::max(peak[(size_t)b], std::fabs(t->sig[(size_t)i]));
+                top = std::max(top, peak[(size_t)b]);
+            }
+            if (top > 1e-4f) for (int b = 0; b < bins; ++b) w.env[(size_t)b] = (uint8_t)std::lround(255.0 * std::sqrt((double)(peak[(size_t)b] / top)));
+            for (int o : t->onsets) w.onsets.push_back((float)o / (float)(t->n - 1));
+        }
+    }
+    // What is under the head of a voice: dark where the strip is empty, a glow where there is sound, bright on
+    // an attack a strike would fall into. Slide the fader and the light reads the tape to you.
+    int underHead(int v) const {
+        const TapeView& w = view_[(size_t)v];
+        const float cue = clampf(shown_.cue[v], 0.0f, 1.0f);
+        const float reach = (float)(0.028 / kTapeSeconds);     // how far a strike reaches for an attack (Tape.cpp)
+        for (float o : w.onsets) if (std::fabs(o - cue) <= reach) return 44;
+        const int b = std::min((int)w.env.size() - 1, (int)(cue * (float)w.env.size()));
+        return 6 + (int)std::lround(24.0 * (double)w.env[(size_t)b] / 255.0);
+    }
+
+    // What the light of an element should be now: (state, level).
+    std::pair<int, int> want(int r, int e, double now) const {
+        typedef std::pair<int, int> P;
+        const Lease& L = lease_[(size_t)r];
+        const Ctl& c = L.ctl[(size_t)e];
+        const Shown& s = shown_;
+        const char k = kindOf(r, e);
+        if (k == 'f' || k == 'p') {
+            const int id = absId_[(size_t)r][(size_t)e];
+            if (id < 0) return P(stOff, 0);
+            const int v = id / VP_COUNT;
+            if (isTape(id) && s.armed == v) return P(s.rolling ? stTaking : stArmed, 0);
+            if (!c.caught && c.phys >= 0) return P(c.phys < target(id, now) ? stPickupUp : stPickupDown, 0);
+            if (isTape(id)) {
+                if (s.pickupAt[v] >= 0.0f) return P(stripPos(s.value[id]) < s.pickupAt[v] ? stPickupUp : stPickupDown, 0);
+                return P(stLevel, underHead(v));
+            }
+            return P(stLevel, level(s.value[id]));
+        }
+        if (k == 'b') {
+            switch (btnId_[(size_t)r][(size_t)e]) {
+                case BTN_STRIKE: {
+                    if (!s.started || s.choke || s.follow == 2) return P(stWait, 0);   // waiting for the strike (or the other machine's Start) that starts time
+                    if (std::fmod(s.pos16, 4.0) >= 1.0) return P(stLevel, 5);
+                    if (s.pos16 < 1.0) return P(stFull, 0);                 // the one of the cycle
+                    return P(stLevel, std::fmod(s.pos16, 16.0) < 1.0 ? 80 : 36);   // a bar line; a beat
+                }
+                case BTN_CHOKE: return s.choke ? P(stFull, 0) : P(stLevel, 5);
+                case BTN_BACK: return s.undo ? P(stUndo, 0) : P(stLevel, s.backKnobs + s.backTapes > 0 ? 30 : 5);
+                case BTN_KEEP:
+                    if (s.keepHeld) return P(s.keepReady ? stReady : stWait, 0);
+                    return P(stLevel, s.placeUsed[std::min(std::max((int)s.keepPlace, 0), kPlaces - 1)] ? 30 : 5);
+                default: return P(stOff, 0);
+            }
+        }
+        const int id = turnId_[(size_t)r][(size_t)e];
+        if (id < 0) return P(stOff, 0);
+        if (id < kVoices * VP_COUNT) {
+            const int v = id / VP_COUNT, p = id % VP_COUNT;
+            if (p == VP_WHEN) {
+                if (s.armed == v) return P(s.rolling ? stTaking : stArmed, 0);
+                if (s.muted[v]) return P(stMuted, 0);
+                const int at = Engine::steppedIndexOf(id, s.value[id]);
+                return at == 0 ? P(stOff, 0) : P(stLevel, 4 + (int)std::lround(40.0 * at / (kWhenCount - 1)));   // dark: this voice has no place in the bar
+            }
+            if (p == VP_PRESENCE && s.muted[v]) return P(stMuted, 0);
+        }
+        if (id == globalParamId(GP_PULSE) && s.sessionRec) return P(stTaking, 0);     // the session is being recorded: red, as record always is
+        return P(stLevel, level(s.value[id]));
+    }
+
+    // Tell a module every light that has changed (or every light). True if anything was sent.
+    bool feed(int r, bool all, double now) {
+        Lease& L = lease_[(size_t)r];
+        bool sentAny = false;
+        Frame f;
+        f.op = opFeedback; f.role = r; f.session = L.session;
+        int n = 0;
+        f.length = 1;
+        auto flush = [&] {
+            if (f.length <= 1) return;
+            L.hseq = (L.hseq + 1) & 16383;
+            f.seq = L.hseq;
+            f.payload[0] = (uint8_t)n;
+            push(f);
+            L.fedAt = now;
+            sentAny = true;
+            f.length = 1; n = 0;
+        };
+        for (int e = 0; e < elements(r); ++e) {
+            Ctl& c = L.ctl[(size_t)e];
+            const std::pair<int, int> w = want(r, e, now);
+            const int lv = w.second < 0 ? 0 : (w.second > 127 ? 127 : w.second);
+            if (!all && w.first == c.fedState && lv == c.fedLevel) continue;
+            c.fedState = w.first; c.fedLevel = lv;
+            f.payload[(size_t)f.length++] = (uint8_t)e;
+            f.payload[(size_t)f.length++] = (uint8_t)w.first;
+            f.payload[(size_t)f.length++] = (uint8_t)lv;
+            if (++n == 33) flush();
+        }
+        flush();
+        return sentAny;
+    }
+
+    // ---- state ---------------------------------------------------------------------------------
+    std::mutex m_;
+    std::array<Lease, kRoles> lease_{};
+    std::array<std::array<int, 16>, kRoles> turnId_{}, pushId_{}, absId_{}, btnId_{};
+    std::array<int, kNumParams> wrote_{};          // a fader's or pot's place as last passed on (-1: never)
+    std::array<double, kNumParams> wroteAt_{};
+    std::vector<Bytes> pending_;
+    Shown shown_;
+    bool haveShown_ = false;
+    std::array<TapeView, kVoices> view_{};
+    int feedTurn_ = 0;
+    std::vector<int> joined_;
+    double joinedAt_ = 0.0;
+    std::array<bool, kRoles> mismatchSaid_{}, hashSaid_{}, framesSaid_{}, twiceSaid_{};
+    std::array<Heard, kRoles> heard_{};
+    std::array<int, kRoles> placeSaid_{};
+    bool versionSaid_ = false, sf000Said_ = false, stopping_ = false, everAll_ = false;
+    long dropped_ = 0;
+    std::mt19937 rng_;
+};
+
+} // namespace grid
+} // namespace canyon

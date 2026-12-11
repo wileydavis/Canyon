@@ -1,0 +1,6 @@
+# one fader: ENERGY from the bottom to the top over 48 seconds, then back down
+len 72
+reel starter
+0 set ENERGY 0
+2 ramp ENERGY 0 1 46
+50 ramp ENERGY 1 0 20

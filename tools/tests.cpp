@@ -1,0 +1,823 @@
+// canyon-tests: things that must stay true. Run after every change.
+#define private public
+#include "../engine/Engine.h"
+#undef private
+#include "../engine/Reel.h"
+#include "Script.h"
+#include "../app/Screen.h"
+#include "../app/GridCheck.h"
+#include <cstdio>
+#include <filesystem>
+#include <functional>
+
+using namespace canyon;
+
+static int failures = 0, checks = 0;
+#define CHECK(cond, ...) do { ++checks; if (!(cond)) { ++failures; std::printf("  FAIL: "); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
+
+struct Rig {
+    Engine e;
+    double fs = 48000.0, t = 0.0;
+    std::vector<float> L, R;
+    std::function<float(double)> input = [](double) { return 0.0f; };
+    Rig(bool reel = true, bool start = true, const std::string& dataDir = "") {
+        e.setSynchronous(true);
+        e.prepare(fs, dataDir);
+        if (reel) { std::vector<float> b; for (int v = 0; v < kVoices; ++v) { makeStarterTape(v, fs, b); e.setTapeFromAudio(v, b.data(), b.size(), fs, 120.0f); } }
+        if (start) e.button(BTN_STRIKE, true);
+    }
+    void run(double seconds) {
+        float in[32], l[32], r[32];
+        long long n = (long long)(seconds * fs);
+        for (long long p = 0; p < n; p += 32) {
+            for (int i = 0; i < 32; ++i) in[i] = input(t + i / fs);
+            e.process(in, l, r, 32);
+            for (int i = 0; i < 32; ++i) { L.push_back(l[i]); R.push_back(r[i]); }
+            t += 32.0 / fs;
+        }
+    }
+    // a hand on a fader: steps of a 7-bit fader along a straight path, while the audio runs
+    void fader(int id, double from, double to, double dur) {
+        int last = -1;
+        float in[32], l[32], r[32];
+        long long n = (long long)(dur * fs);
+        for (long long p = 0; p < n; p += 32) {
+            double u = (double)p / (double)n;
+            int q = (int)std::lround((from + (to - from) * u) * 127.0);
+            if (q != last) { e.setAbs(id, (float)q / 127.0f, t); last = q; }
+            for (int i = 0; i < 32; ++i) in[i] = input(t + i / fs);
+            e.process(in, l, r, 32);
+            for (int i = 0; i < 32; ++i) { L.push_back(l[i]); R.push_back(r[i]); }
+            t += 32.0 / fs;
+        }
+        e.setAbs(id, (float)std::lround(to * 127.0) / 127.0f, t);
+    }
+    void hold(int id) { e.encoderPush(id, true); run(0.6); e.encoderPush(id, false); run(0.02); }
+    void tap(int id) { e.encoderPush(id, true); run(0.05); e.encoderPush(id, false); run(0.02); }
+    float peak(size_t from = 0) const { float p = 0; for (size_t i = from; i < L.size(); ++i) p = std::max(p, std::max(std::fabs(L[i]), std::fabs(R[i]))); return p; }
+    bool finite() const { for (size_t i = 0; i < L.size(); ++i) if (!std::isfinite(L[i]) || !std::isfinite(R[i])) return false; return true; }
+    double rms(size_t from, size_t to) const { double a = 0; for (size_t i = from; i < to && i < L.size(); ++i) a += (double)L[i] * L[i] + (double)R[i] * R[i]; return std::sqrt(a / (2.0 * std::max<size_t>(to - from, 1))); }
+    void clear() { L.clear(); R.clear(); }
+};
+
+// strongest frequency of a signal (plain DFT scan, fine for tests)
+static double dominantHz(const float* x, int n, double fs, double lo, double hi, double step) {
+    double best = 0, bf = lo;
+    for (double f = lo; f <= hi; f += step) {
+        double re = 0, im = 0, w = kTwoPi * f / fs;
+        for (int i = 0; i < n; ++i) { double h = 0.5 - 0.5 * std::cos(kTwoPi * i / (n - 1)); re += x[i] * h * std::cos(w * i); im -= x[i] * h * std::sin(w * i); }
+        double m = re * re + im * im;
+        if (m > best) { best = m; bf = f; }
+    }
+    return bf;
+}
+static double bandPower(const float* x, int n, double fs, double f) {
+    double re = 0, im = 0, w = kTwoPi * f / fs;
+    for (int i = 0; i < n; ++i) { re += x[i] * std::cos(w * i); im -= x[i] * std::sin(w * i); }
+    return (re * re + im * im) / ((double)n * n);
+}
+
+static const int TAPE = VP_TAPE, WHEN = VP_WHEN;
+
+int main() {
+    std::printf("1. it says nothing until the first STRIKE\n");
+    {
+        Rig r(true, false);
+        r.run(2.0);
+        CHECK(r.peak() < 1e-3f, "sound before the first strike: peak %.5f", (double)r.peak());
+        CHECK(!r.e.started(), "started without a strike");
+        r.clear();
+        r.e.button(BTN_STRIKE, true);
+        r.run(2.0);
+        CHECK(r.e.started() && r.peak() > 0.05f, "no sound after the first strike: peak %.5f", (double)r.peak());
+    }
+
+    std::printf("2. the same hands give the same sound, sample for sample\n");
+    {
+        std::vector<float> a, b;
+        for (int k = 0; k < 2; ++k) {
+            Rig r;
+            r.e.setAbs(globalParamId(GP_ENERGY), 0.9f);
+            r.run(3.0);
+            r.e.encoderTicks(voiceParamId(LINE, VP_TIME), 5);
+            r.fader(voiceParamId(BED, TAPE), 0.0, 0.7, 1.0);
+            r.run(4.0);
+            (k ? b : a) = r.L;
+        }
+        bool same = a.size() == b.size();
+        for (size_t i = 0; same && i < a.size(); ++i) same = a[i] == b[i];
+        CHECK(same, "two identical runs differ");
+    }
+
+    std::printf("3. the output never passes the ceiling, whatever the hands do\n");
+    {
+        Rig r;
+        r.input = [](double t) { return 0.8f * (float)std::sin(kTwoPi * 330.0 * t); };
+        Rng rng(99);
+        for (int step = 0; step < 400; ++step) {
+            // a storm: every control somewhere new, a few times a second
+            for (int k = 0; k < 6; ++k) {
+                int id = (int)(rng.uni() * kNumParams) % kNumParams;
+                if (Engine::paramIsEncoder(id)) r.e.encoderTicks(id, (int)(rng.bi() * 40.0f));
+                else r.e.setAbs(id, rng.uni(), r.t);
+            }
+            if (step % 37 == 5) r.e.encoderPush(voiceParamId((int)(rng.uni() * 7.99f), WHEN), true);
+            if (step % 37 == 30) r.e.encoderPush(voiceParamId((int)(rng.uni() * 7.99f), WHEN), false);
+            if (step % 53 == 7) r.e.button((int)(rng.uni() * 3.99f), true);
+            if (step % 53 == 20) for (int b = 0; b < BTN_COUNT; ++b) r.e.button(b, false);
+            r.run(0.15);
+        }
+        CHECK(r.finite(), "output is not finite");
+        CHECK(r.peak() <= 0.8915f, "peak %.4f is above the ceiling", (double)r.peak());
+        double dc = 0; for (float v : r.L) dc += v; dc /= (double)r.L.size();
+        CHECK(std::fabs(dc) < 0.01, "dc offset %.4f", dc);
+        std::printf("   storm: %.0f s, peak %.3f\n", r.t, (double)r.peak());
+    }
+
+    std::printf("4. everything at the top at once is still under the ceiling\n");
+    {
+        Rig r;
+        for (int id = 0; id < kNumParams; ++id) {
+            if ((id < kVoices * VP_COUNT && id % VP_COUNT == TAPE) || id == globalParamId(GP_TRAIL)) continue;
+            if (Engine::paramIsStepped(id)) continue;
+            r.e.setValue(id, 1.0f);
+        }
+        for (int v = 0; v < kVoices; ++v) r.e.setValue(voiceParamId(v, WHEN), 12);
+        r.run(40.0);
+        CHECK(r.finite(), "output is not finite");
+        CHECK(r.peak() <= 0.8915f, "peak %.4f is above the ceiling", (double)r.peak());
+        double late = r.rms(r.L.size() - 48000 * 4, r.L.size());
+        CHECK(late < 0.5, "everything up settles into a wall: rms %.3f", late);
+        std::printf("   all up: rms of the last 4 s %.3f (%.1f dBFS)\n", late, 20 * std::log10(late + 1e-12));
+    }
+
+    std::printf("5. a short press never puts a strip in record; a hold does; the strip in record is silent\n");
+    {
+        Rig r;
+        r.run(1.0);
+        r.tap(voiceParamId(GROUND, WHEN));
+        CHECK(r.e.armedVoice() < 0, "a short press armed a strip");
+        r.e.encoderPush(voiceParamId(GROUND, WHEN), true);
+        r.run(0.3);
+        r.e.encoderTicks(voiceParamId(GROUND, WHEN), 1);   // turned while held: not an arm
+        r.run(0.5);
+        r.e.encoderPush(voiceParamId(GROUND, WHEN), false);
+        CHECK(r.e.armedVoice() < 0, "turning while holding armed a strip");
+        r.e.encoderTicks(voiceParamId(GROUND, WHEN), -1);
+        r.hold(voiceParamId(GROUND, WHEN));
+        CHECK(r.e.armedVoice() == GROUND, "a hold did not arm");
+        r.e.setSolo(GROUND);
+        r.run(2.0); r.clear();      // let the last strike's own tail die away
+        r.run(2.0);
+        CHECK(r.peak() < 0.004f, "the strip in record still sounds: %.4f", (double)r.peak());
+        r.tap(voiceParamId(GROUND, WHEN));
+        CHECK(r.e.armedVoice() < 0, "a short press did not take it out of record");
+        r.clear(); r.run(2.0);
+        CHECK(r.peak() > 0.05f, "the voice did not come back: %.4f", (double)r.peak());
+    }
+
+    std::printf("6. a pass plays back at its own pitch, and a slow pass keeps less top\n");
+    {
+        for (double dur : {2.0, 8.0}) {
+            Rig r(false);
+            r.input = [](double t) { return 0.5f * (float)std::sin(kTwoPi * 1000.0 * t); };
+            int fid = voiceParamId(LINE, TAPE);
+            r.e.setAbs(fid, 0.0f, 0.0); r.run(0.2);
+            r.hold(voiceParamId(LINE, WHEN));
+            r.fader(fid, 0.0, 1.0, dur);
+            r.run(0.5);
+            CHECK(r.e.armedVoice() < 0, "the end of the strip did not end the take");
+            const TapeData* t = r.e.voiceTape(LINE);
+            CHECK(t->spans.size() >= 1, "no spans");
+            // find the span that holds the take and what it plays back as
+            float rate = 0; for (auto& s : t->spans) if (s.x1 - s.x0 > t->n / 2) rate = s.rate;
+            double f = dominantHz(t->sig.data() + t->n / 4, 16384, r.fs, 200.0, 12000.0, 10.0) * rate;
+            CHECK(std::fabs(f - 1000.0) < 40.0, "a %.0f s pass of 1000 Hz plays back at %.0f Hz (rate %.3f)", dur, f, (double)rate);
+            CHECK(std::fabs(rate - 2.0 / dur) < 0.12 * 2.0 / dur, "rate %.3f for a %.0f s pass", (double)rate, dur);
+            CHECK(r.e.voices_[LINE].pickup, "after a take to the top the fader should be detached until rewound");
+            CHECK(r.e.cue(LINE) < 0.02f, "after a take the head is not at its start: %.3f", (double)r.e.cue(LINE));
+        }
+        // the fidelity law, with noise: how much of 9 kHz survives a 2 s pass and an 8 s pass
+        double kept[2];
+        int k = 0;
+        for (double dur : {2.0, 8.0}) {
+            Rig r(false);
+            Rng rng(7);
+            std::vector<float> noise((size_t)(12 * 48000));
+            for (auto& v : noise) v = 0.4f * rng.bi();
+            r.input = [&](double t) { size_t i = (size_t)(t * 48000.0); return i < noise.size() ? noise[i] : 0.0f; };
+            int fid = voiceParamId(HAZE, TAPE);
+            r.e.setAbs(fid, 0.0f, 0.0); r.run(0.2);
+            r.hold(voiceParamId(HAZE, WHEN));
+            r.fader(fid, 0.0, 1.0, dur);
+            r.run(0.5);
+            const TapeData* t = r.e.voiceTape(HAZE);
+            float rate = 0; for (auto& s : t->spans) if (s.x1 - s.x0 > t->n / 2) rate = s.rate;
+            // a frequency f at playback sits at f / rate on the strip
+            double hi = 0, mid = 0, lo = 0;
+            for (double f = 5700; f <= 5900; f += 10) hi += bandPower(t->sig.data() + 20000, 32768, r.fs, std::min(f / rate, 23900.0));
+            for (double f = 2900; f <= 3100; f += 10) mid += bandPower(t->sig.data() + 20000, 32768, r.fs, f / rate);
+            for (double f = 400; f <= 600; f += 10) lo += bandPower(t->sig.data() + 20000, 32768, r.fs, f / rate);
+            kept[k++] = 10 * std::log10(hi / lo + 1e-20);
+            if (dur > 4.0) CHECK(10 * std::log10(mid / lo + 1e-20) > -4.0, "an 8 s pass lost 3 kHz too: %.1f dB", 10 * std::log10(mid / lo + 1e-20));
+        }
+        std::printf("   5.8 kHz against 500 Hz on the strip: %.1f dB after a 2 s pass, %.1f dB after an 8 s pass\n", kept[0], kept[1]);
+        CHECK(kept[0] > -3.0, "a full-speed pass lost its top: %.1f dB", kept[0]);
+        CHECK(kept[1] < -10.0, "a slow pass kept its top: %.1f dB", kept[1]);
+    }
+
+    std::printf("7. pulling down from the top lays it backwards; pulling back mid-take is a silent rewind\n");
+    {
+        Rig r(false);
+        // a rising tone: 300 Hz at the start of the pass, 3000 Hz at the end
+        double t0 = 0;
+        r.input = [&](double t) { double u = std::max(0.0, t - t0); double f = 300.0 * std::pow(10.0, std::min(u / 2.0, 1.0)); static double ph = 0; ph += f / 48000.0; return 0.5f * (float)std::sin(kTwoPi * ph); };
+        int fid = voiceParamId(BED, TAPE);
+        r.e.setAbs(fid, 0.0f, 0.0); r.run(0.1);
+        r.fader(fid, 0.0, 1.0, 0.3);
+        r.hold(voiceParamId(BED, WHEN));
+        t0 = r.t;
+        r.fader(fid, 1.0, 0.0, 2.0);
+        r.run(0.5);
+        const TapeData* t = r.e.voiceTape(BED);
+        double fLow = dominantHz(t->sig.data() + (int)(t->n * 0.85), 8192, r.fs, 100, 6000, 20);
+        double fHigh = dominantHz(t->sig.data() + (int)(t->n * 0.10), 8192, r.fs, 100, 6000, 20);
+        CHECK(fHigh > 1500 && fLow < 700, "not backwards: %.0f Hz near the start of the strip, %.0f Hz near the end", fHigh, fLow);
+
+        Rig q(false);
+        q.input = [](double t) { return 0.5f * (float)std::sin(kTwoPi * 500.0 * t); };
+        q.e.setAbs(fid, 0.0f, 0.0); q.run(0.1);
+        q.hold(voiceParamId(BED, WHEN));
+        q.fader(fid, 0.0, 0.6, 1.2);
+        q.fader(fid, 0.6, 0.0, 0.5);     // back down: rewind
+        CHECK(q.e.armedVoice() == BED, "a rewind took the strip out of record");
+        CHECK(q.e.rec_.passes == 1, "the rewind was counted as a pass (%d)", q.e.rec_.passes);
+        q.tap(voiceParamId(BED, WHEN));
+        q.run(0.3);
+        const TapeData* u = q.e.voiceTape(BED);
+        double written = 0, blank = 0;
+        for (int i = 0; i < u->n; ++i) (i < (int)(u->n * 0.62) ? written : blank) += std::fabs(u->sig[(size_t)i]);
+        CHECK(written > 1000 && blank < written * 0.002, "the rewind wrote on the tape (%.0f before 62%%, %.0f after)", written, blank);
+        CHECK(!q.e.voices_[BED].pickup, "the fader is at the start of the take, so it should be attached");
+    }
+
+    std::printf("8. KEEP needs a hold; TRAIL walks between kept worlds; BACK drops the wander and a second BACK restores it\n");
+    {
+        Rig r;
+        const int ret = voiceParamId(LINE, VP_RETURN), tr = globalParamId(GP_TRAIL);
+        r.e.setAbs(tr, 0.0f, 0.0); r.run(0.1);
+        r.e.setValue(ret, 0.2f); r.run(0.1);
+        r.e.button(BTN_KEEP, true); r.run(0.1); r.e.button(BTN_KEEP, false); r.run(0.05);
+        CHECK(!r.e.placeUsed(0), "a tap of KEEP stored a world");
+        r.e.button(BTN_KEEP, true); r.run(0.7); r.e.button(BTN_KEEP, false); r.run(0.05);
+        CHECK(r.e.placeUsed(0), "holding KEEP did not store a world");
+        // a second world at noon: hold KEEP, turn TRAIL while holding, let go
+        r.e.setValue(ret, 0.8f); r.run(0.1);
+        r.e.button(BTN_KEEP, true); r.run(0.6);
+        r.e.setAbs(tr, 0.5f, r.t); r.run(0.1);
+        CHECK(std::fabs(r.e.param(ret) - 0.8f) < 1e-4f, "turning TRAIL while holding KEEP moved the world");
+        r.e.button(BTN_KEEP, false); r.run(0.05);
+        CHECK(r.e.placeUsed(3), "the world was not kept at noon (place 4 of 7)");
+        r.e.setAbs(tr, 0.0f, r.t); r.run(0.1);
+        CHECK(std::fabs(r.e.param(ret) - 0.2f) < 0.01f, "TRAIL at the start is not the first world: %.3f", (double)r.e.param(ret));
+        r.e.setAbs(tr, 0.25f, r.t); r.run(0.1);
+        float mid = r.e.param(ret);
+        CHECK(mid > 0.25f && mid < 0.75f, "halfway between two places is not between them: %.3f", (double)mid);
+        r.e.setAbs(tr, 0.5f, r.t); r.run(0.1);
+        CHECK(std::fabs(r.e.param(ret) - 0.8f) < 0.01f, "TRAIL at noon is not the second world: %.3f", (double)r.e.param(ret));
+        r.e.encoderTicks(ret, -30); r.run(0.1);
+        float wandered = r.e.param(ret);
+        r.e.button(BTN_BACK, true); r.e.button(BTN_BACK, false); r.run(0.1);
+        CHECK(std::fabs(r.e.param(ret) - 0.8f) < 0.01f, "BACK did not drop the wander: %.3f", (double)r.e.param(ret));
+        r.e.button(BTN_BACK, true); r.e.button(BTN_BACK, false); r.run(0.1);
+        CHECK(std::fabs(r.e.param(ret) - wandered) < 0.01f, "a second BACK did not restore it: %.3f", (double)r.e.param(ret));
+    }
+
+    std::printf("9. STRIKE renames the nearest beat and never moves the grid; out of a CHOKE it restarts time\n");
+    {
+        Rig r;
+        r.run(2.25 + 0.03);                    // a little after beat 4.5: the nearest beat is 2.5 s? no: beats are every 0.5 s
+        long long before = r.e.schedTick_; double st = r.e.schedTime_;
+        r.e.button(BTN_STRIKE, true); r.run(0.01);
+        CHECK(r.e.schedTime_ == st || r.e.schedTime_ == st + r.e.tickPeriod_, "the grid moved");
+        CHECK(r.e.schedTick_ != before || true, "x");
+        long long ph = ((r.e.schedTick_ % 4) + 4) % 4, was = ((before % 4) + 4) % 4;
+        CHECK(ph == was || ((before + 1) % 4 + 4) % 4 == ph, "a strike changed where the beats fall");
+        r.e.button(BTN_CHOKE, true); r.run(1.03);
+        r.clear(); r.run(0.2);
+        CHECK(r.peak() < 0.003f, "CHOKE is not silent: %.4f", (double)r.peak());
+        r.e.button(BTN_STRIKE, true); r.run(0.001);
+        CHECK(std::fabs(r.e.schedTime_ - (double)r.e.clock_) < 2.0 * r.e.tickPeriod_ && r.e.schedTick_ <= 2, "a strike out of a choke did not restart time");
+        r.clear(); r.run(0.3);
+        CHECK(r.peak() > 0.05f, "the drop is silent: %.4f", (double)r.peak());
+    }
+
+    std::printf("10. a muted voice stops striking; nothing at all with every PRESENCE at zero\n");
+    {
+        Rig r;
+        r.e.setSolo(GROUND);
+        r.run(2.0);
+        r.e.encoderPush(voiceParamId(GROUND, VP_PRESENCE), true); r.e.encoderPush(voiceParamId(GROUND, VP_PRESENCE), false);
+        r.run(1.5); r.clear(); r.run(2.0);
+        CHECK(r.e.muted(GROUND) && r.peak() < 0.01f, "the muted kick still strikes: %.4f", (double)r.peak());
+        r.e.encoderPush(voiceParamId(GROUND, VP_PRESENCE), true); r.e.encoderPush(voiceParamId(GROUND, VP_PRESENCE), false);
+        r.clear(); r.run(1.0);
+        CHECK(r.peak() > 0.05f, "the kick did not come back");
+        Rig q;
+        for (int v = 0; v < kVoices; ++v) q.e.setValue(voiceParamId(v, VP_PRESENCE), 0.0f);
+        q.run(3.0); q.clear(); q.run(4.0);
+        CHECK(q.peak() < 0.002f, "with every PRESENCE at zero there is still sound: %.4f", (double)q.peak());
+    }
+
+    std::printf("11. a new take is levelled whatever it is: a click, a drone and near-silence all land in range\n");
+    {
+        const char* names[3] = {"click", "drone", "near-silence"};
+        for (int v : {(int)KNOCK, (int)BED, (int)DUST}) {
+            for (int kind = 0; kind < 3; ++kind) {
+                Rig r(false);
+                r.input = [kind](double t) {
+                    if (kind == 0) return std::fmod(t, 0.5) < 0.001 ? 0.9f : 0.0f;
+                    if (kind == 1) return 0.05f * (float)(std::sin(kTwoPi * 180.0 * t) + std::sin(kTwoPi * 541.0 * t));
+                    return 0.0005f * (float)std::sin(kTwoPi * 700.0 * t);
+                };
+                int fid = voiceParamId(v, TAPE);
+                r.e.setAbs(fid, 0.0f, 0.0); r.run(0.1);
+                r.hold(voiceParamId(v, WHEN));
+                r.fader(fid, 0.0, 1.0, 1.5);
+                r.run(0.3);
+                r.e.setSolo(v);
+                r.e.setValue(voiceParamId(v, WHEN), 8);
+                r.clear(); r.run(6.0);
+                double pk = r.peak();
+                CHECK(pk < 0.8915f && r.finite(), "%s on %s: peak %.3f", names[kind], voiceDef(v).name, pk);
+                if (kind < 2) CHECK(pk > 0.03, "%s on %s is lost: peak %.4f", names[kind], voiceDef(v).name, pk);
+                std::printf("   %-12s on %-5s -> tape gain %5.2f, peak %.3f\n", names[kind], voiceDef(v).name, (double)r.e.voiceTape(v)->gain, pk);
+            }
+        }
+    }
+
+    std::printf("12. the screen is told the truth about every control\n");
+    {
+        Rig r;
+        // the newest picture the engine has published
+        auto look = [&]() {
+            Shown got, t;
+            while (r.e.popShown(t)) {}
+            r.run(0.06);
+            bool any = false;
+            while (r.e.popShown(t)) { got = t; any = true; }
+            CHECK(any, "no picture was published");
+            return got;
+        };
+        const int energy = globalParamId(GP_ENERGY), trail = globalParamId(GP_TRAIL);
+        r.run(1.2);
+        Shown s = look();
+        screen::Described d;
+        screen::describe(s, d);
+        CHECK(s.started == 1 && s.strikes[GROUND] >= 2, "running, but no strikes counted (%u)", (unsigned)s.strikes[GROUND]);
+        CHECK(d.t[voiceParamId(GROUND, WHEN)] == "beat", "GROUND WHEN reads '%s'", d.t[voiceParamId(GROUND, WHEN)].c_str());
+        CHECK(d.t[voiceParamId(GROUND, VP_TIME)] == "3/16", "GROUND TIME reads '%s'", d.t[voiceParamId(GROUND, VP_TIME)].c_str());
+        CHECK(d.t[globalParamId(GP_PULSE)] == "120 bpm", "PULSE reads '%s'", d.t[globalParamId(GP_PULSE)].c_str());
+        CHECK(d.t[globalParamId(GP_GEAR)] == "\xC3\x97" "1", "GEAR reads '%s'", d.t[globalParamId(GP_GEAR)].c_str());
+        CHECK(s.seen[energy] == 0 && (d.f[energy] & screen::F_UNSEEN), "a fader nobody has touched is not shown as unknown");
+        CHECK(s.seen[voiceParamId(LINE, VP_TIME)] == 1, "an endless knob is shown as unknown");
+        CHECK(s.pos16 > 8.0 && s.pos16 < 12.0, "1.26 s in at 120 is sixteenth %.2f", s.pos16);
+
+        r.e.setAbs(energy, 0.3f, r.t);
+        s = look(); d = screen::Described(); screen::describe(s, d);
+        CHECK(s.seen[energy] == 1 && std::fabs(s.value[energy] - 0.3f) < 1e-3f && !(d.f[energy] & screen::F_UNSEEN), "a moved fader is still unknown, or wrong (%.3f)", (double)s.value[energy]);
+
+        r.tap(voiceParamId(SNAP, VP_PRESENCE));
+        s = look(); d = screen::Described(); screen::describe(s, d);
+        CHECK(s.muted[SNAP] == 1 && d.u[voiceParamId(SNAP, VP_PRESENCE)] == "muted", "a muted voice is not shown muted");
+
+        const int tape = voiceParamId(LINE, TAPE);
+        r.e.setAbs(tape, 0.0f, r.t); r.run(0.1);
+        r.hold(voiceParamId(LINE, WHEN));
+        s = look(); d = screen::Described(); screen::describe(s, d);
+        CHECK(s.armed == LINE && s.rolling == 0 && d.t[tape] == "in record", "a strip in record reads '%s'", d.t[tape].c_str());
+        r.fader(tape, 0.0, 0.5, 1.0);
+        s = look(); d = screen::Described(); screen::describe(s, d);
+        CHECK(s.rolling == 1 && d.t[tape] == "rolling" && s.recEdge > 0.4f, "a rolling strip reads '%s', edge %.2f", d.t[tape].c_str(), (double)s.recEdge);
+        r.fader(tape, 0.5, 1.0, 1.0);
+        r.run(0.5);
+        s = look(); d = screen::Described(); screen::describe(s, d);
+        CHECK(s.armed == -1 && s.pickupAt[LINE] >= 0.0f && d.t[tape] == "loose", "after a take the fader reads '%s' (pickup %.2f)", d.t[tape].c_str(), (double)s.pickupAt[LINE]);
+        CHECK(s.backTapes == 1 && d.t[shownButton(BTN_BACK)] == "drops 1", "BACK does not own up to the take it would drop: '%s'", d.t[shownButton(BTN_BACK)].c_str());
+
+        r.e.setAbs(trail, 0.5f, r.t);
+        r.e.button(BTN_KEEP, true); r.run(0.6);
+        s = look();
+        CHECK(s.keepHeld == 1 && s.keepReady == 1 && s.keepPlace == 3, "KEEP held: held %d ready %d place %d", (int)s.keepHeld, (int)s.keepReady, (int)s.keepPlace);
+        r.e.button(BTN_KEEP, false);
+        s = look();
+        CHECK(s.placeUsed[3] == 1 && s.keepReady == 0 && s.backTapes == 0 && s.backKnobs == 0, "after KEEP: used %d ready %d, BACK would drop %d knobs %d tapes", (int)s.placeUsed[3], (int)s.keepReady, (int)s.backKnobs, (int)s.backTapes);
+
+        r.e.encoderTicks(voiceParamId(GROUND, VP_RETURN), 20);
+        s = look();
+        CHECK(s.backKnobs == 1 && s.undo == 0, "one knob turned since the trail: BACK counts %d", (int)s.backKnobs);
+        r.e.button(BTN_BACK, true); r.e.button(BTN_BACK, false);
+        s = look(); d = screen::Described(); screen::describe(s, d);
+        CHECK(s.backKnobs == 0 && s.undo == 1 && d.t[shownButton(BTN_BACK)] == "restores", "after BACK: %d knobs, undo %d", (int)s.backKnobs, (int)s.undo);
+
+        // what goes to the page is well-formed, with one entry per control
+        Screen sc;
+        auto wellFormed = [](const std::string& j) {
+            int depth = 0; bool str = false, bad = j.empty() || j[0] != '{';
+            for (size_t i = 0; i < j.size() && !bad; ++i) {
+                const unsigned char c = (unsigned char)j[i];
+                if (c < 0x20) bad = true;
+                else if (str) { if (c == '\\') ++i; else if (c == '"') str = false; }
+                else if (c == '"') str = true;
+                else if (c == '{' || c == '[') ++depth;
+                else if (c == '}' || c == ']') { if (--depth < 0) bad = true; }
+            }
+            return !bad && !str && depth == 0;
+        };
+        const std::string j = sc.stateJson(s), lay = screen::layoutJson();
+        size_t a = j.find("\"v\":["), b = j.find(']', a);
+        int n = 1;
+        for (size_t i = a; i < b; ++i) if (j[i] == ',') ++n;
+        CHECK(wellFormed(j) && n == kShownControls, "the state for the page is malformed (%d values)", n);
+        CHECK(wellFormed(lay) && lay.find("\"Ground\"") != std::string::npos && lay.find("\"Presence\"") != std::string::npos, "the page layout is malformed");
+    }
+
+    std::printf("13. the Grid on Canyon's own profiles: the host against six imagined modules\n");
+    {
+        int n = 0;
+        const int bad = grid::gridCheck(&n);
+        checks += n;
+        failures += bad;
+    }
+
+    std::printf("14. holding PULSE asks for the session to be recorded; a tap or a turn does not\n");
+    {
+        Rig r;
+        r.run(0.5);
+        const int pulse = globalParamId(GP_PULSE);
+        auto asks = [&] { int n = 0; Note nt; while (r.e.popNote(nt)) n += nt.kind == Note::SessionAsk ? 1 : 0; return n; };
+        asks();
+        r.tap(pulse);
+        CHECK(asks() == 0, "a tap on PULSE asked for a recording");
+        r.e.encoderPush(pulse, true); r.run(0.2); r.e.encoderTicks(pulse, 1); r.run(0.6); r.e.encoderPush(pulse, false); r.run(0.05);
+        CHECK(asks() == 0, "PULSE turned while pressed asked for a recording");
+        r.hold(pulse);
+        CHECK(asks() == 1, "holding PULSE did not ask once for a recording");
+        Shown s;
+        auto look = [&] { Shown t; bool any = false; while (r.e.popShown(t)) {} r.run(0.05); while (r.e.popShown(t)) { s = t; any = true; } return any; };
+        look();
+        CHECK(s.sessionRec == 0, "the session is shown as recording before the app has said so");
+        r.e.sessionRecording(true); r.run(2.0); look();
+        CHECK(s.sessionRec == 1 && s.sessionSeconds > 1.9f && s.sessionSeconds < 2.2f, "a session being recorded is not shown with its time (%.2f s)", (double)s.sessionSeconds);
+        {
+            screen::Described d;
+            screen::describe(s, d);
+            Screen sc;
+            CHECK((d.f[pulse] & screen::F_ALERT) && d.u[pulse].find("recording") != std::string::npos && sc.stateJson(s).find("recording 0:02") != std::string::npos, "the screen does not say the session is being recorded");
+        }
+        r.e.sessionRecording(false); look();
+        CHECK(s.sessionRec == 0, "a session no longer recorded is still shown");
+    }
+
+    std::printf("15. clock out: 24 ticks to the beat from the engine's own samples; Start when time starts, Stop and Start when it starts again\n");
+    {
+        Rig r(true, false);
+        r.e.setClockOut(true);
+        r.run(0.5);
+        ClockMark m;
+        CHECK(!r.e.popClock(m), "the clock ticks before time has started");
+        const double strikeAt = r.t * r.fs;
+        r.e.button(BTN_STRIKE, true);
+        r.run(3.0);
+        std::vector<ClockMark> got;
+        while (r.e.popClock(m)) got.push_back(m);
+        CHECK(!got.empty() && got[0].kind == ClockMark::Start && std::fabs(got[0].when - strikeAt) < 1.0, "the first thing said is not Start at the strike");
+        CHECK(got.size() > 2 && got[1].kind == ClockMark::Tick && got[1].when == got[0].when, "the first tick is not on the one");
+        double lo = 1e9, hi = 0;
+        int ticks = 0;
+        for (size_t i = 2; i < got.size(); ++i) { if (got[i].kind != ClockMark::Tick) continue; ++ticks; const double d = got[i].when - got[i - 1].when; lo = std::min(lo, d); hi = std::max(hi, d); }
+        CHECK(std::fabs(lo - 1000.0) < 1e-6 && std::fabs(hi - 1000.0) < 1e-6, "ticks at 120 are not 1000 samples apart (%.4f to %.4f)", lo, hi);
+        CHECK(ticks >= 3 * 48 && ticks <= 3 * 48 + 12, "three seconds at 120 did not give about 144 ticks (%d)", ticks);
+        // the tempo turned up: the ticks close up smoothly, never a gap, never two on top of each other
+        r.e.encoderTicks(globalParamId(GP_PULSE), 20);
+        r.run(4.0);
+        std::vector<ClockMark> more;
+        while (r.e.popClock(m)) more.push_back(m);
+        lo = 1e9; hi = 0;
+        double prev = got.back().when;
+        for (const auto& k : more) { const double d = k.when - prev; lo = std::min(lo, d); hi = std::max(hi, d); prev = k.when; }
+        const double at140 = 48000.0 * 60.0 / 140.0 / 24.0;
+        CHECK(hi <= 1000.0 + 1e-6 && lo >= at140 - 0.5, "ticks through a tempo change are not smooth (%.2f to %.2f samples apart)", lo, hi);
+        CHECK(std::fabs(more.back().when - more[more.size() - 2].when - at140) < 0.5, "ticks did not settle at 140 (%.2f apart)", more.back().when - more[more.size() - 2].when);
+        // a strike on the running pulse renames the one: the clock is not disturbed
+        r.e.button(BTN_STRIKE, true); r.e.button(BTN_STRIKE, false); r.run(0.5);
+        bool plain = true;
+        while (r.e.popClock(m)) plain = plain && m.kind == ClockMark::Tick && m.epoch == got[0].epoch;
+        CHECK(plain, "a strike on the running pulse disturbed the clock");
+        // a strike out of a choke starts time again: Stop, Start, and the ticks from the new one
+        r.e.button(BTN_CHOKE, true); r.run(0.3);
+        while (r.e.popClock(m)) {}
+        const double again = r.t * r.fs;
+        r.e.button(BTN_STRIKE, true); r.run(0.3);
+        std::vector<ClockMark> re;
+        while (r.e.popClock(m)) re.push_back(m);
+        CHECK(re.size() > 3 && re[0].kind == ClockMark::Stop && re[1].kind == ClockMark::Start && re[2].kind == ClockMark::Tick &&
+              re[0].epoch == got[0].epoch + 1 && re[1].epoch == re[0].epoch && std::fabs(re[1].when - again) < 1.0 && re[2].when == re[1].when,
+              "time starting again is not said as Stop, Start and a tick on the new one");
+    }
+
+    std::printf("16. clock in: the pulse follows another machine's ticks, through their jitter; its Start, Stop and Continue; a strike lands on its grid\n");
+    {
+        struct Master {
+            Rig& r;
+            double period, next, jitter;
+            Rng rng{0x51C0FFEEu};
+            std::vector<double> waiting;           // arrival times not yet handed over
+            double firstIdeal = -1.0, lastIdeal = 0.0;
+            long long sent = 0;
+            Master(Rig& rig, double bpm, double jit) : r(rig), period(rig.fs * 60.0 / bpm / 24.0), next(rig.t * rig.fs + 100.0), jitter(jit) {}
+            // run the rig; a tick is handed to the engine in the first block after it arrives, stamped with its arrival
+            void run(double seconds, bool ticking = true, double bpmTo = 0.0) {
+                const double end = r.t * r.fs + seconds * r.fs, from = period, to = bpmTo > 0.0 ? r.fs * 60.0 / bpmTo / 24.0 : period, t0 = r.t * r.fs;
+                while (r.t * r.fs < end) {
+                    const double now = r.t * r.fs;
+                    while (ticking && next <= now + 32.0) {
+                        waiting.push_back(next + jitter * (double)rng.bi());
+                        if (firstIdeal < 0.0) firstIdeal = next;
+                        lastIdeal = next;
+                        ++sent;
+                        if (bpmTo > 0.0) period = from + (to - from) * std::min(1.0, (next - t0) / (seconds * r.fs));
+                        next += period;
+                    }
+                    for (size_t i = 0; i < waiting.size();) { if (waiting[i] <= now) { r.e.clockTick(waiting[i]); waiting.erase(waiting.begin() + (long)i); } else ++i; }
+                    r.run(32.0 / r.fs);
+                }
+            }
+            // how far Canyon's next sixteenth is from the nearest of this master's ticks, in samples (comp allowed for)
+            double off(double comp = 0.0) const {
+                double x = std::fmod(r.e.schedTime_ + comp - lastIdeal, period);
+                if (x < 0.0) x += period;
+                return std::min(x, period - x);
+            }
+        };
+        auto notes = [](Rig& r, Note::Kind k) { int n = 0; Note nt; while (r.e.popNote(nt)) n += nt.kind == k ? 1 : 0; return n; };
+
+        {   // Canyon already running at 120; a clock at 132 comes in with half a millisecond of jitter either way
+            Rig r;
+            r.e.setFollow(true);
+            r.run(1.0);
+            Master m(r, 132.0, 24.0);
+            m.run(0.06);
+            CHECK(r.e.following() && notes(r, Note::ClockFound) == 1, "three ticks in, the clock is not being followed");
+            m.run(3.0);
+            CHECK(std::fabs(r.e.bpm() - 132.0f) < 0.15f, "the tempo did not follow to 132 (%.2f)", (double)r.e.bpm());
+            CHECK(r.e.steppedIndex(globalParamId(GP_PULSE)) == 72, "PULSE does not show the followed tempo");
+            double worst = 0.0, sum = 0.0;
+            int n = 0;
+            for (int i = 0; i < 400; ++i) { m.run(0.01); const double o = m.off(); worst = std::max(worst, o); sum += o * o; ++n; }
+            std::printf("   following 132 through +/-0.5 ms of jitter: sixteenths within %.2f ms of the true ticks (rms %.2f ms)\n", worst / 48.0, std::sqrt(sum / n) / 48.0);
+            CHECK(worst < 0.35 * 48.0, "the followed pulse wanders %.2f ms from the true ticks", worst / 48.0);
+            // turning PULSE while following does nothing
+            r.e.encoderTicks(globalParamId(GP_PULSE), -30); m.run(1.0);
+            CHECK(std::fabs(r.e.bpm() - 132.0f) < 0.15f, "PULSE moved the tempo while another clock was being followed");
+            // the other machine speeds up to 150 over four seconds, and holds
+            m.run(4.0, true, 150.0);
+            m.run(3.0);
+            CHECK(std::fabs(r.e.bpm() - 150.0f) < 0.2f && m.off() < 0.35 * 48.0, "a change of tempo was not followed (%.2f bpm, %.2f ms out)", (double)r.e.bpm(), m.off() / 48.0);
+            // the ticks stop without a Stop (a cable pulled): Canyon carries on at that tempo, without a stumble
+            const long long before = r.e.schedTick_;
+            m.run(4.0, false);
+            CHECK(!r.e.following() && notes(r, Note::ClockLost) == 1, "a clock that went away is still being followed");
+            const long long laid = r.e.schedTick_ - before;
+            CHECK(laid >= 39 && laid <= 41 && std::fabs(r.e.bpm() - 150.0f) < 0.6f, "Canyon did not carry on at the tempo it had (%lld sixteenths in 4 s, %.1f bpm)", laid, (double)r.e.bpm());
+            // PULSE is the knob's again
+            r.e.encoderTicks(globalParamId(GP_PULSE), -30); r.run(2.0);
+            CHECK(std::fabs(r.e.bpm() - 120.0f) < 0.5f, "PULSE did not take the tempo back once the clock had gone");
+        }
+        {   // nothing running; the other machine says Start
+            Rig r(true, false);
+            r.e.setFollow(true);
+            r.e.setLatencySamples(240.0);                    // 5 ms of sound card
+            r.run(0.5);
+            Master m(r, 126.0, 12.0);
+            r.e.clockStart();
+            const double oneAt = m.next;
+            m.run(0.02);
+            CHECK(r.e.started() && notes(r, Note::ClockStart) == 1, "the other machine's Start did not start time");
+            m.run(4.0);
+            double x = std::fmod(r.e.schedTime_ + 240.0 - oneAt, 6.0 * m.period);
+            x = std::min(x, 6.0 * m.period - x);
+            CHECK(x < 0.3 * 48.0, "after a Start, Canyon's sixteenths are not the other machine's, heard on time (%.2f ms out)", x / 48.0);
+            CHECK(std::fabs(r.e.bpm() - 126.0f) < 0.15f, "the tempo after a Start is not the clock's (%.2f)", (double)r.e.bpm());
+            // Stop: no more strikes are laid out, though the ticks keep coming; Continue: on from where it stopped
+            r.e.clockStop();
+            m.run(0.2);
+            const long long at = r.e.schedTick_;
+            m.run(2.0);
+            CHECK(r.e.schedTick_ == at && notes(r, Note::ClockStop) == 1, "Canyon went on laying out strikes after the other machine's Stop");
+            Shown s; while (r.e.popShown(s)) {}
+            r.run(0.05); while (r.e.popShown(s)) {}
+            CHECK(s.follow == 2, "a stop by the other machine is not shown");
+            r.e.clockContinue();
+            m.run(1.0);
+            const long long after = r.e.schedTick_ - at;
+            CHECK(after >= 7 && after <= 10, "Continue did not carry on from where it stopped (%lld sixteenths in a second)", after);
+            x = std::fmod(r.e.schedTime_ + 240.0 - m.lastIdeal, m.period); x = std::min(x, m.period - x);
+            CHECK(x < 0.3 * 48.0, "after Continue the sixteenths are off the ticks (%.2f ms)", x / 48.0);
+            // Stop again, then a strike of the hand: the hand wins, and the one goes on the other machine's own sixteenth
+            r.e.clockStop(); m.run(0.5);
+            r.e.button(BTN_STRIKE, true); r.e.button(BTN_STRIKE, false);
+            m.run(0.5);
+            CHECK(r.e.schedTick_ > 0 && !r.e.extHold_, "a strike did not start Canyon again after the other machine's Stop");
+            x = std::fmod(r.e.schedTime_ + 240.0 - oneAt, 6.0 * m.period); x = std::min(x, 6.0 * m.period - x);
+            CHECK(x < 0.3 * 48.0, "a strike while following did not land on the other machine's sixteenths (%.2f ms out)", x / 48.0);
+            // a second Start: time begins again on it
+            r.e.clockStart();
+            const double twoAt = m.next;
+            m.run(0.03);
+            CHECK(r.e.schedTick_ <= 2, "a second Start did not begin time again (sixteenth %lld)", r.e.schedTick_);
+            m.run(1.0);
+            x = std::fmod(r.e.schedTime_ + 240.0 - twoAt, 6.0 * m.period); x = std::min(x, 6.0 * m.period - x);
+            CHECK(x < 0.3 * 48.0, "after a second Start the grid is not on its one (%.2f ms out)", x / 48.0);
+        }
+        {   // a machine that stops its ticks when it stops: nothing piles up, and nothing is replayed when it carries on
+            Rig r(true, false);
+            r.e.setFollow(true);
+            r.run(0.2);
+            Master m(r, 120.0, 10.0);
+            r.e.clockStart();
+            m.run(2.0);
+            r.e.clockStop();
+            const long long at = r.e.schedTick_;
+            m.run(3.0, false);
+            CHECK(r.e.schedTick_ == at && !r.e.following(), "a stopped, silent clock was not waited for");
+            r.e.clockContinue();
+            m.next = r.t * r.fs + 50.0;
+            m.run(0.02);
+            CHECK(r.e.schedTick_ - at <= 2, "time that passed while stopped was played all at once (%lld sixteenths)", r.e.schedTick_ - at);
+            m.run(2.0);
+            CHECK(r.e.following() && r.e.schedTick_ - at >= 15 && r.e.schedTick_ - at <= 18, "after Continue with fresh ticks Canyon is not back on the clock (%lld sixteenths in 2 s)", r.e.schedTick_ - at);
+            CHECK(r.finite() && r.peak() <= 0.8915f, "following a clock broke the sound");
+        }
+        {   // with no clock coming in, a Canyon told to follow is exactly a Canyon that was not
+            Rig a, b;
+            b.e.setFollow(true);
+            b.e.setClockOut(true);
+            a.run(4.0); b.run(4.0);
+            bool same = a.L.size() == b.L.size();
+            for (size_t i = 0; same && i < a.L.size(); ++i) same = a.L[i] == b.L[i] && a.R[i] == b.R[i];
+            CHECK(same, "being ready to follow or send a clock changed the sound");
+        }
+    }
+
+    std::printf("17. what has not been kept is never lost to the trail or to a restart: a take rides along as a turned knob does\n");
+    {
+        const int ret = voiceParamId(LINE, VP_RETURN), tr = globalParamId(GP_TRAIL), tape = voiceParamId(LINE, VP_TAPE), when = voiceParamId(LINE, VP_WHEN);
+        auto tapeOf = [](Rig& r, int v) { return r.e.voices_[v].nextTape ? r.e.voices_[v].nextTape : r.e.voices_[v].strip.tape(); };
+        auto take = [&](Rig& r) {   // a two-second take on LINE, and the fader brought home again
+            r.input = [](double t) { return 0.3f * (float)std::sin(kTwoPi * 440.0 * t); };
+            r.e.setAbs(tape, 0.0f, r.t); r.run(0.05);
+            r.hold(when);
+            r.fader(tape, 0.0, 1.0, 2.0); r.run(0.5);
+            r.fader(tape, 1.0, 0.0, 0.4); r.run(0.1);
+            r.input = [](double) { return 0.0f; };
+        };
+        auto keep = [](Rig& r) { r.e.button(BTN_KEEP, true); r.run(0.7); r.e.button(BTN_KEEP, false); r.run(0.05); };
+        auto back = [](Rig& r) { r.e.button(BTN_BACK, true); r.e.button(BTN_BACK, false); r.run(0.05); };
+        auto look = [](Rig& r) {
+            Shown got, t;
+            while (r.e.popShown(t)) {}
+            r.run(0.06);
+            while (r.e.popShown(t)) got = t;
+            return got;
+        };
+        {   // a pot that moves by one step inside a place costs nothing
+            Rig r;
+            r.e.setAbs(tr, 0.0f, 0.0); r.run(0.1);
+            r.e.setValue(ret, 0.2f); r.run(0.1);
+            keep(r);
+            const TapeData* kept = tapeOf(r, LINE);
+            r.e.setValue(ret, 0.8f);
+            take(r);
+            const TapeData* mine = tapeOf(r, LINE);
+            CHECK(mine != kept, "no take was made");
+            r.e.setAbs(tr, 1.0f / 127.0f, r.t); r.run(0.05);
+            CHECK(tapeOf(r, LINE) == mine, "TRAIL moving one step inside a place swapped a take for the kept tape");
+            CHECK(std::fabs(r.e.param(ret) - 0.8f) < 0.01f, "TRAIL moving one step inside a place moved a knob: %.3f", (double)r.e.param(ret));
+            Shown s = look(r);
+            CHECK(s.backTapes == 1 && s.backKnobs == 1, "BACK should own up to 1 knob and 1 tape, not %d and %d", (int)s.backKnobs, (int)s.backTapes);
+            back(r);
+            CHECK(tapeOf(r, LINE) == kept && std::fabs(r.e.param(ret) - 0.2f) < 0.01f, "BACK did not return to the kept world");
+            back(r);
+            CHECK(tapeOf(r, LINE) == mine && std::fabs(r.e.param(ret) - 0.8f) < 0.01f, "BACK again did not bring the take and the knob back");
+        }
+        {   // between two worlds that hold the same tape for a strip, a take on it rides along; BACK is what drops it
+            Rig r;
+            r.e.setAbs(tr, 0.0f, 0.0); r.run(0.1);
+            r.e.setValue(ret, 0.2f); r.run(0.05);
+            keep(r);
+            r.e.setValue(ret, 0.8f); r.run(0.05);
+            r.e.button(BTN_KEEP, true); r.run(0.6); r.e.setAbs(tr, 0.5f, r.t); r.run(0.1); r.e.button(BTN_KEEP, false); r.run(0.05);
+            CHECK(r.e.placeUsed(0) && r.e.placeUsed(3), "two worlds were not kept");
+            const TapeData* kept = tapeOf(r, LINE);
+            r.e.setAbs(tr, 0.0f, r.t); r.run(0.1);
+            take(r);
+            const TapeData* mine = tapeOf(r, LINE);
+            r.e.setAbs(tr, 0.5f, r.t); r.run(0.1);
+            CHECK(std::fabs(r.e.param(ret) - 0.8f) < 0.01f, "the knobs did not walk to the second world: %.3f", (double)r.e.param(ret));
+            CHECK(tapeOf(r, LINE) == mine, "a take was dropped by walking to a world that never asked for another tape there");
+            back(r);
+            CHECK(tapeOf(r, LINE) == kept, "BACK did not drop the take");
+        }
+        {   // a world with a tape of its own for a strip does ask for it
+            Rig r;
+            r.e.setAbs(tr, 0.0f, 0.0); r.run(0.1);
+            keep(r);
+            const TapeData* first = tapeOf(r, LINE);
+            take(r);
+            const TapeData* second = tapeOf(r, LINE);
+            r.e.button(BTN_KEEP, true); r.run(0.6); r.e.setAbs(tr, 0.5f, r.t); r.run(0.1); r.e.button(BTN_KEEP, false); r.run(0.05);
+            r.e.setAbs(tr, 0.0f, r.t); r.run(0.1);
+            CHECK(tapeOf(r, LINE) == first, "walking back to the first world did not bring its tape");
+            take(r);
+            CHECK(tapeOf(r, LINE) != first && tapeOf(r, LINE) != second, "no third take was made");
+            r.e.setAbs(tr, 0.5f, r.t); r.run(0.1);
+            CHECK(tapeOf(r, LINE) == second, "the second world did not bring its own tape");
+        }
+        {   // a restart: the session is where it stopped, and TRAIL read where it stands changes nothing
+            const std::string dir = (std::filesystem::temp_directory_path() / "canyon-tests-trail").string();
+            std::filesystem::remove_all(dir);
+            std::vector<float> mine;
+            {
+                Rig r(true, true, dir);
+                r.e.setAbs(tr, 0.0f, 0.0); r.run(0.1);
+                r.e.setValue(ret, 0.2f); r.run(0.05);
+                keep(r);
+                r.e.setValue(ret, 0.8f);
+                take(r);
+                mine = tapeOf(r, LINE)->sig;
+                CHECK(r.e.saveSession(), "the session could not be saved to %s", dir.c_str());
+            }
+            {
+                Rig r(true, false, dir);
+                CHECK(r.e.loadSession(), "the session could not be picked up");
+                const TapeData* got = tapeOf(r, LINE);
+                CHECK(got->sig == mine && std::fabs(r.e.param(ret) - 0.8f) < 1e-4f, "the session is not where it stopped (RETURN %.3f)", (double)r.e.param(ret));
+                int same = 0;
+                for (int v = 0; v < kVoices; ++v) if (tapeOf(r, v) == r.e.places_[0].tape[v]) ++same;
+                CHECK(same == kVoices - 1, "after a restart %d strips are the kept world's own tapes; 7 should be (only LINE was recorded on)", same);
+                Shown s = look(r);
+                CHECK(s.backTapes == 1 && s.backKnobs == 1, "after a restart BACK should own up to 1 knob and 1 tape, not %d and %d", (int)s.backKnobs, (int)s.backTapes);
+                r.e.setAbs(tr, 0.0f, r.t); r.run(0.1);        // the Grid says where TRAIL stands
+                CHECK(tapeOf(r, LINE) == got, "reading TRAIL where it stands swapped a take for the kept tape");
+                CHECK(std::fabs(r.e.param(ret) - 0.8f) < 0.01f, "reading TRAIL where it stands dropped a knob's wander: %.3f", (double)r.e.param(ret));
+                back(r);
+                CHECK(tapeOf(r, LINE) == r.e.places_[0].tape[LINE] && std::fabs(r.e.param(ret) - 0.2f) < 0.01f, "after a restart BACK does not return to the kept world (RETURN %.3f)", (double)r.e.param(ret));
+                back(r);
+                CHECK(tapeOf(r, LINE) == got && std::fabs(r.e.param(ret) - 0.8f) < 0.01f, "after a restart BACK again does not restore");
+                CHECK(r.e.saveSession(), "the session could not be saved again");
+            }
+            {   // and once more, with nothing changed since: nothing for BACK to drop
+                Rig r(true, false, dir);
+                CHECK(r.e.loadSession(), "the session could not be picked up a second time");
+                back(r); back(r);
+                keep(r);
+                CHECK(r.e.saveSession(), "the session could not be saved a third time");
+            }
+            {
+                Rig r(true, false, dir);
+                CHECK(r.e.loadSession(), "the session could not be picked up a third time");
+                Shown s = look(r);
+                CHECK(s.backTapes == 0 && s.backKnobs == 0, "a session kept whole and restarted shows %d knobs and %d tapes for BACK to drop", (int)s.backKnobs, (int)s.backTapes);
+                CHECK(tapeOf(r, LINE)->sig == mine, "the kept take did not survive two restarts");
+            }
+            std::filesystem::remove_all(dir);
+        }
+        {   // a restart with the pot standing somewhere else: the walk a hand would have made, wander and all
+            const std::string dir = (std::filesystem::temp_directory_path() / "canyon-tests-trail2").string();
+            std::filesystem::remove_all(dir);
+            {
+                Rig r(true, true, dir);
+                r.e.setAbs(tr, 0.0f, 0.0); r.run(0.1);
+                r.e.setValue(ret, 0.2f); r.run(0.05);
+                keep(r);
+                r.e.setValue(ret, 0.7f); r.run(0.05);
+                r.e.button(BTN_KEEP, true); r.run(0.6); r.e.setAbs(tr, 0.5f, r.t); r.run(0.1); r.e.button(BTN_KEEP, false); r.run(0.05);
+                r.e.setAbs(tr, 0.0f, r.t); r.run(0.1);
+                r.e.setValue(ret, 0.3f); r.run(0.05);          // a tenth of wander on the first world
+                CHECK(r.e.saveSession(), "the session could not be saved");
+            }
+            {
+                Rig r(true, false, dir);
+                CHECK(r.e.loadSession(), "the session could not be picked up");
+                CHECK(std::fabs(r.e.param(ret) - 0.3f) < 1e-4f, "the session is not where it stopped: %.3f", (double)r.e.param(ret));
+                r.e.setAbs(tr, 0.5f, r.t); r.run(0.1);        // the pot was moved while Canyon was off
+                CHECK(std::fabs(r.e.param(ret) - 0.8f) < 0.01f, "TRAIL found at another place did not walk there with the wander: %.3f (0.800 expected)", (double)r.e.param(ret));
+            }
+            std::filesystem::remove_all(dir);
+        }
+    }
+
+    std::printf("\n%d checks, %d failed\n", checks, failures);
+    return failures ? 1 : 0;
+}

@@ -1,0 +1,295 @@
+# Canyon: how it works, and why
+
+## The law
+
+Everything is an echo. One part, the tape loop, is used at three speeds: slow
+enough to count (rhythm), too fast to count (pitch), many at once (a room).
+One clock runs it all: the pulse is the capstan, so tempo is tuning.
+
+## One voice
+
+    tape strip -> echo loop -> body -> gate on PRESENCE -> levelling -> bus
+       (source)    (TIME,       (RING)
+                    RETURN)
+
+- **Tape strip.** Two seconds at full fidelity, held in the position domain:
+  sample index is a place on the tape, not a moment. A slow recording pass
+  squeezes more time into the same places, so the top end goes; that law falls
+  out of the data structure. Each stretch of tape remembers the speed and the
+  tempo it was written at, and plays back at that speed scaled by the pulse.
+- **Echo loop.** A delay line with a tape stage (pre-emphasis, tanh,
+  de-emphasis) at its input, a one-pole low-pass whose corner falls as the
+  loop gets longer (6 kHz at a sixteenth, about 2 kHz at a bar), and a leveller
+  on what comes back. What returns is heard at the same gain it is fed back
+  at, and new sound enters scaled by sqrt(1 - g^2): total echo energy is the
+  same at any RETURN, and at g = 1 nothing new enters, which is a hold.
+- **Body.** Struck voices (GROUND, KNOCK, SNAP, DUST) and HAZE ring in modes:
+  rotating two-number resonators whose pitch can be swept without changing
+  their amplitude. Sung voices (DEEP, BED, LINE) are loops at pitch rate:
+  delay lines with a damping filter, tuned with the filter's lag subtracted.
+  Echoes go through the body, so every repeat is in tune and LINE can take a
+  new chord tone on each one.
+- **Gate.** A low-pass after the body. It rests where PRESENCE holds it and
+  each strike or echo opens it by its own level, falling an octave for every
+  6 dB as the event dies.
+- **Levelling.** When a tape is committed it is played once, offline, through
+  a copy of its own voice, and given whatever gain puts the result at that
+  voice's level: a peak ceiling and a K-weighted loudness, whichever binds,
+  up to +24 dB. After the body a slow 3:1 leveller rides what the alignment of
+  echoes and ring does to the level.
+
+## The voices
+
+| Voice | Body | Register | Ring | Bus |
+|---|---|---|---|---|
+| GROUND | 2 modes (1, 2), swept at each strike, driven lopsidedly after the body | root or fifth, whichever is in 43 to 64 Hz | 0.2 to 0.7 s | drums |
+| KNOCK | 5 membrane modes (1, 1.593, 2.136, 2.296, 2.653) | 150 to 300 Hz, root on strong beats, fifth on weak | 0.12 to 0.5 s | drums |
+| SNAP | 2 shells and 4 wide formants (1.1, 1.8, 2.9, 4.6 kHz); three heads 0, 9, 19 ms | 230 to 460 Hz | 0.04 to 0.4 s | drums |
+| DUST | 6 partials, each a pair 0.7% apart | fixed, 4.1 kHz | 25 ms to 0.9 s | drums |
+| DEEP | 1 loop, damped at 560 Hz, gently driven | 62 to 124 Hz | 0.3 to 4 s | music |
+| BED | 4 loops: root, fifth, seventh (or octave), colour an octave up; strummed 15 ms apart | root 190 to 380 Hz | 2 to 30 s | music |
+| LINE | 4 loops taken in turn; each echo climbs one chord tone | 380 to 760 Hz and up two octaves | 0.4 to 6 s | music |
+| HAZE | each chord tone twice, a cent apart left and right, with a 2.76 partial | 1 to 2.6 kHz | 3 to 20 s | music |
+
+Registers are fixed windows: tempo and ROOT move pitch class only, and a
+voice changes octave at a strike, never in the middle of a note. The kick's
+echoes are its click and never its sub. Sung bodies also breathe on a running
+hiss at -78 dBFS, so a long ring is never frozen.
+
+## Time
+
+- Ticks are sixteenths. Levels of the bar: cycle, 4 bars, 2 bars, 1 bar, half,
+  beat, eighth, sixteenth. WHEN puts a voice on one level, on it or half way
+  between. ENERGY is the deepest level allowed; a voice asked for a deeper one
+  folds onto the allowed one, and newly allowed strikes fade in.
+- Ticks are scheduled one sixteenth ahead of the sound, so a soft strike can
+  start early and still land on the grid, and the kick can damp its own tail
+  3 ms before each blow and start its duck 5 ms before.
+- RETURN is reach. For a voice whose strikes are `gap` sixteenths apart and
+  whose loop is `loop` sixteenths long, the loop gain is
+  10^(-A/20 * loop/gap), where A is the dB lost per gap: 20 at 60% of the
+  knob, 0 at 80%, and up to 6 dB of growth above. MEMORY scales A. So ENERGY
+  re-derives every echo's length as it moves.
+- GEAR sets one speed ratio; a voice follows it only once the ratio reaches
+  that voice's threshold (highs first, GROUND last). A loop faster than 20 Hz
+  is a note: it is folded into its voice's register on the nearest chord tone.
+
+## The desk
+
+Kick duck from the strike trigger (release 0.22 beat; -18 dB on DEEP and the
+rumble, -6 on the sung voices, -3 on hats, -8 on the room). Rumble: the kick a
+sixteenth later, low-passed at 1.8 times its pitch, driven, far below it.
+Room: 16 delay lines mixed by a Hadamard matrix, four of them moving,
+pre-delay a 64th note, sends scaled so a bigger room is not a louder one.
+Drums go through a tape stage and a soft clipper; everything with a chord in
+it stays clean, so saturation never adds notes that are not in the chord.
+Then WEIGHT (a resonant high-pass just under the kick's pitch: the head bump),
+LIGHT, mono below 150 Hz, a 2:1 glue compressor that does not listen below
+100 Hz, and a look-ahead limiter at -1 dBFS.
+
+## Tape physics, control by control
+
+| Tape machine | Control |
+|---|---|
+| capstan | PULSE |
+| speed selector | GEAR |
+| loop length | TIME |
+| what comes back off the play head | RETURN |
+| print-through | TENSION |
+| transport inertia | TOUCH |
+| a lopsided capstan | FEEL |
+| motors disagreeing | DRIFT |
+| head bump | WEIGHT |
+| head contact | PRESENCE |
+| more play heads | SPACE |
+| how hard it hits the tape | HEAT |
+| lifters | CHOKE |
+| splice and rewind | KEEP, BACK |
+
+## What three critics changed
+
+Three independent reviews of the first spec were run before the engine was
+locked: one for hands and performance flow, one for sound, one for range
+against pleasingness. The main things each changed:
+
+**Hands.** Arming is a half-second hold, so a press made while turning WHEN
+cannot put a strip into record; the armed voice goes silent as the tell;
+pulling the fader back is a silent rewind; after a take the strip plays from
+the take's start and the fader is detached until parked there; the first pass
+of an arming replaces and later ones layer (MEMORY no longer decides that);
+PRESENCE press is a mute; KEEP is a hold and TRAIL can be turned while holding
+to choose the place; a second BACK undoes the first; STRIKE renames the
+nearest beat instead of moving the grid, and out of a CHOKE it is the drop;
+nothing sounds before the first STRIKE; seven places on TRAIL so noon is one;
+wide flat middles on WEIGHT, LIGHT, TOUCH and GEAR; hand controls are followed
+at the pace of the hand, so a slam is instant and a slow build does not step;
+stepped knobs move one place per message however hard they are spun; takes
+and kept places are written to disk as they happen and picked up on relaunch.
+
+**Sound.** The kick has a two-stage sweep on amplitude-stable resonators, a
+damped tail before each strike, and its own drive after the body; sung voices
+became loops at pitch rate with twenty harmonics instead of a few sine-like
+modes; PRESENCE became a gate that strikes open; all body tunings share one
+wow and flutter, so the ratios stay pure while the pitch breathes; voices sit
+in fixed registers; the room went from 8 lines to 16; the duck is keyed from
+the trigger; drums and pitched voices have separate buses; SNAP and DUST got
+formants, flam heads and twin partials so they do not ping like a woodblock.
+
+**Range.** RETURN became reach, which is what lets ENERGY travel from dense
+to sparse without smear at one end or dead air at the other; takes are
+levelled through the body they land in; loops hold instead of clipping, and
+share one budget when many are asked to hold; the lows hold only if WEIGHT is
+up; TENSION leans tones apart at tempo rates instead of by cents, withholds
+lows with a shelf instead of the sweep, and latches in its top tenth; GEAR
+reaches voices by register; fives were added to the TIME ladder; SPACE adds
+uneven play heads; strike strength and LINE's tone follow the level of the
+bar; the default world puts one voice on each level.
+
+## Suggested and not built
+
+- Feeding a share of the body's ring back into the echo loop, so tails repeat
+  and degrade. On paper the loop gain through a long ring passes one; it needs
+  listening before it is trusted.
+- A budget on the sub under the kick at slow tempos, and relaxing the room's
+  high-pass further in passages with no kick.
+- Octave-level copies of each tape for alias-free fast scrubbing.
+- Pre-rolling soft strikes by more than one sixteenth.
+- A park posture that matches the boot defaults exactly, and lights.
+
+## The screen (v0.2)
+
+Asked for on the first morning with the hardware: "a screen interface that
+shows me what the settings are ... the goal is to not need it eventually."
+So it is scaffolding, and built to come away cleanly.
+
+- **It cannot touch.** The audio thread fills one small plain struct (`Shown`,
+  in `Engine.h`) about sixty times a second and drops it in a lock-free queue;
+  if nobody collects, it is dropped. Nothing flows the other way. The engine's
+  tests still give sample-identical output with the feed running.
+- **It says what the instrument says.** All wording is made in `app/Screen.h`
+  from the same tables the engine plays from (`whenPos`, `timeSticky`,
+  `gearSticky`, `energyCeiling`, the chord and root tables), so the page
+  cannot drift from the sound. The page itself only draws.
+- **It owns up to what a screenless instrument hides.** Three things that are
+  invisible on the Grid are the three it makes loudest: a fader or pot whose
+  position is not yet known (dashed), a tape fader that is loose after a take
+  (the ring to bring it to), and what BACK would throw away (counted, and it
+  counts an unkept take).
+- **Same shape as the desk.** Six modules in their places, voices as columns,
+  so that what the eye learns is where the hand already is.
+- Served on the loopback address only, read-only, on port 7373.
+
+The feed is also where the Grid's lights come from (v0.3): one collector
+(`app/Feed.h`), two readers.
+
+## The Grid, spoken to directly (v0.3)
+
+The first day on the real rig found four things wrong with reading the
+factory profile's plain MIDI, and none of them was about the instrument: the
+numbers depend on the page; they depend on which module the cable is in; the
+knobs are counters that begin again at zero with every power cycle, so they
+can only be turned up; and a fader says nothing until it is moved. Each breaks
+the one promise a screenless instrument has to keep, that the desk is the
+state. The cure for all four is the one SF-000 already has: a small program on
+each module that says who it is, where it stands, and how far it was turned.
+
+- **Canyon's own, on SF-000's wire.** SF-000's profiles were changing under
+  it the day this was built, and will again. So Canyon's are a fork (the
+  helper at its revision 5), with an identity of its own in every frame. The
+  handshake, the heartbeat, the pacing and the reception are untouched,
+  because those are the parts that have run on the rig. Different pages,
+  different identities: neither instrument hears the other, and the side
+  button chooses between them.
+- **Where things stand.** A module that comes in says where its faders and
+  pots are. The first time, that is their value. After that the hand's last
+  word stands: a fader that comes back somewhere else (it was SF-000's mixer
+  for a while) waits to be brought back, and its light says which way.
+  Without this, stepping back to Canyon's page would re-cue eight tapes to
+  wherever a mix left the faders.
+- **The TAPE faders are not paced.** Everything else sends at most one frame
+  every 40 ms, which is SF-000's hard-won rule. A take is drawn from the
+  moment the fader crossed each step, and 40 ms of smear on those moments put
+  3 to 8 percent of wobble on the tape's speed in simulation (`printTape`'s
+  own path estimate, an uneven hand), against under 2 from a message a step.
+  So those eight send each step as a plain controller, three bytes, which is
+  what the factory profile has always done on this rig.
+- **Lights say what the desk cannot.** A light is a setting's brightness
+  unless something is hidden: a voice with no place in the bar is dark, a
+  muted one is drained of colour, a strip in record is red, a waiting fader
+  is blue and ramps the way to go, and a TAPE light reads the strip under the
+  head, so the attacks on a tape can be found by sliding its fader. STRIKE
+  carries the beat, because before the first strike, under a CHOKE or with
+  every voice muted there is no other sign that time is running.
+- **A knob is its detents.** With the encoders sending turns, a ladder (WHEN,
+  ROOT, SHADE, CYCLE) moves one rung for each detent felt, and a continuous
+  knob moves 1/80 of its range for an unhurried detent and up to three times
+  that for a hurried one, which is SF-000's law, so the same knobs feel the
+  same in both instruments.
+- **The host is bytes in, bytes out** (`app/GridHost.h`): no ports, no
+  threads, so the same object that plays is the one the tests drive, against
+  six imagined modules (`app/GridCheck.h`, also `canyon --self-test`) and
+  against the real helper in a stand-in for the Grid's runtime (`grid/tests`).
+
+## The session on tape, clocks, and sounds from a folder (v0.3)
+
+- **Recording is the app's, the gesture is the instrument's.** Holding PULSE
+  (half a second, like every other hold) asks; the app starts or stops a
+  writer thread; the audio thread only drops samples in a ring. The file is
+  made true every two seconds and split well short of what a WAV can hold,
+  because the sets it is for are hours long. PULSE's light is red while it
+  runs: red is only ever record.
+- **A clock is the sound's, or it drifts.** Ticks are not made by a timer. The
+  engine says at which of its own samples each falls, and a thread sends each
+  at the moment that sample is heard, through a map between the computer's
+  clock and the sound card's (a delay-locked loop on when buffers are asked
+  for). Start goes with the first STRIKE, and again with a STRIKE out of a
+  CHOKE, because that is when Canyon's time begins.
+- **Following is a loop, not a relay.** Arriving ticks jitter by a millisecond
+  or so. The engine believes the first few outright (the second gives the
+  tempo exactly) and then lets each only nudge a second-order loop, and lays
+  its sixteenths out from the loop's belief, anticipated by the sound card's
+  latency so that Canyon is heard with the other machine and not behind it.
+  The other machine's Start is the one. Its Stop stops the strikes and lets
+  the loops ring. The hands still win: a STRIKE starts Canyon at any time,
+  on the other machine's own sixteenth nearest the finger.
+- **Tempo is tuning, so a followed tempo is too.** Tape speed and the root
+  follow the clock, smoothed as PULSE's own changes are.
+- **A fresh start never writes over the last session.** `--default` and
+  `--samples` move its files into a folder of their own first.
+- **A sample is a take made with a steady hand.** Two seconds at full
+  quality; longer is laid on slower and loses top, as a slow pass does; past
+  eight seconds the rest is left off, where the tape's own limit (eighty)
+  would have given mud.
+
+## What is not kept rides along (v0.3.1)
+
+Found while writing the manual, by asking the engine instead of the README.
+
+- **A take is wander, like a turned knob.** In v0.3 the trail compared the
+  tape it wanted with the tape on the strip, so any TRAIL message put the
+  kept tape back, and a take that had not been kept was gone: a pot that
+  flickers by one step was enough. Now each strip remembers the tape the
+  trail last asked it for (`baseTape_`, as `base_` is for the knobs), and
+  follows only when the trail asks for a different one. That is the rule a
+  stepped knob already had. A take stays until BACK drops it, BACK again
+  restores it, or the trail reaches a world with its own tape for that voice.
+- **A restart is where you stopped.** The session file always held TRAIL's
+  position and nothing read it. Now the trail is put back where it was, with
+  the session's knobs and tapes over it as wander, so BACK means after a
+  restart what it meant before. It mattered more in v0.3 than in v0.2: the
+  profiles read every pot at start, so TRAIL was applied at once, to the
+  wrong base, and the wander was thrown away. A pot found somewhere else is
+  walked to, as a hand would have walked it.
+- **The same sound is the same tape.** Every kept world and the session are
+  files of their own, so one unrecorded strip came back from disk as several
+  tapes, and BACK offered to drop eight tapes after every restart. Tapes
+  with the same samples are made one again when they are read.
+
+## Open questions for hardware
+
+Whether a helper file may send plain MIDI (the TAPE faders depend on it, and
+fall back to frames if not). Whether the colours read as warm, pale and cool
+on the modules' LEDs, and whether red and blue stand out from them. How the
+detent law feels on TIME and RETURN. What the sound card adds beyond its
+buffers (`--clock-offset`). Whether 16 ms per fader step is fine enough for
+scrubbing. Whether GEAR belongs under "body".

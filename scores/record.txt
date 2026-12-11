@@ -1,0 +1,23 @@
+# record onto LINE three ways while the rest keeps playing, then scrub it
+len 60
+reel starter
+input pluck 220
+0     set ENERGY 0.65
+# 1: a two-second push, bottom to top
+4     arm LINE
+5.0   fader LINE 0 1 2.0 wobble
+# (the end of the strip takes it out of record by itself)
+12    fader LINE 1 0 1.0 lin
+# 2: a slow eight-second push: more time on the same tape, less top end
+16    arm LINE
+17.0  fader LINE 0 1 8.0 wobble
+28    fader LINE 1 0 0.6 lin
+# 3: laid backwards: park at the top, hold, pull down
+32    fader LINE 0 1 0.5 lin
+33    arm LINE
+34.0  fader LINE 1 0 2.0 lin
+# scrub it with the strip out of record: slow, then a flick
+40    fader LINE 0 0.6 3.0 ease
+44    fader LINE 0.6 0.1 0.15 lin
+46    fader LINE 0.1 0.9 4.0 wobble
+52    fader LINE 0.9 0 0.2 lin

@@ -1,0 +1,3 @@
+# the instrument as it wakes up: nothing touched
+len 16
+reel starter

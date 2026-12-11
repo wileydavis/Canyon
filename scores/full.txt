@@ -1,0 +1,4 @@
+# everything up: ENERGY at the top
+len 32
+reel starter
+0 set ENERGY 0.9
