@@ -25,7 +25,7 @@ sys.path.insert(0, HERE)
 import cywire as W  # noqa: E402
 
 PROTOCOL = 1
-PROFILE_REVISION = 1
+PROFILE_REVISION = 2
 STAMP = "2026-12-10T00:00:00Z"
 EDITOR = {"major": "1", "minor": "6", "patch": "9"}
 NS = uuid.UUID("c4a7e0d2-93b5-4f1e-8a66-2d5b7c9e1f30")      # Canyon's own: never an id SF-000's profiles have
@@ -34,6 +34,8 @@ TICK_MS, HOST_EXPIRY_MS = 500, 4000
 
 with open(os.path.join(HERE, "canyon.lua"), encoding="utf-8") as _fh:
     HELPER = _fh.read()
+# What goes into each profile is the helper without its comment lines: a module has room for 15 KB of it.
+LOADED = "\n".join(l for l in HELPER.split("\n") if not l.lstrip().startswith("--"))
 
 # The six modules, as they sit: three EF44 across the top, EN16, PBF4, EN16 below. "index" is the
 # role number on the wire; "place" is (row, column) from the top left.
@@ -80,6 +82,15 @@ def check_helper():
     ops = one(r"local WELCOME, REJECT, FEEDBACK, ACK, RESYNC = (\d+), (\d+), (\d+), (\d+), (\d+)", "the host's ops")
     if [int(x) for x in ops.groups()] != [W.OPS[k] for k in ("WELCOME", "REJECT", "FEEDBACK", "ACK", "RESYNC")]:
         raise SystemExit("canyon.lua: host ops differ")
+    ops = one(r"local CLOCK, STEPS, GRID, LOOK = (\d+), (\d+), (\d+), (\d+)", "the ops of the lights that keep time")
+    if [int(x) for x in ops.groups()] != [W.OPS[k] for k in ("CLOCK", "STEPS", "GRID", "LOOK")]:
+        raise SystemExit("canyon.lua: the light ops differ")
+    look = one(r"local LK = \{(\d+), (\d+), (\d+), (\d+), (\d+)\}", "its brightnesses")
+    if [int(x) for x in look.groups()] != W.LOOK[:5]:
+        raise SystemExit("canyon.lua: LK is not cywire.py's LOOK")
+    amber = one(r"local RED, AMBER, GREEN = \{255, 0, 0\}, \{255, (\d+), 0\}, \{0, 255, 0\}", "its colours")
+    if int(amber.group(1)) != 2 * W.LOOK[5]:
+        raise SystemExit("canyon.lua: amber is not cywire.py's")
     tape = one(r"local TAPE_CH, TAPE_CC = (\d+), (\d+)", "the TAPE controllers")
     if [int(x) for x in tape.groups()] != [W.TAPE_CHANNEL, W.TAPE_CC]:
         raise SystemExit("canyon.lua: TAPE controllers differ")
@@ -89,12 +100,12 @@ def check_helper():
     silent = int(one(r"local SILENT = (\d+)", "SILENT").group(1))
     if silent * TICK_MS != HOST_EXPIRY_MS:
         raise SystemExit("canyon.lua: SILENT ticks are not the host's expiry")
-    body = HELPER[HELPER.index("local function palette(t)"):HELPER.index("local PAL = ")]
+    body = HELPER[HELPER.index("local PAL = {"):HELPER.index("local FAULT, NOHOST")]
     states = sorted(int(x) for x in re.findall(r"\[(\d+)\] = \{", body))
     if states != sorted(W.STATES.values()):
         raise SystemExit("canyon.lua's palette has states %s, cywire.py has %s" % (states, sorted(W.STATES.values())))
-    if len(HELPER.encode("utf-8")) > 15000:
-        raise SystemExit("canyon.lua is over 15 KB")
+    if len(LOADED.encode("utf-8")) > 15000:
+        raise SystemExit("canyon.lua, as loaded, is over 15 KB (%d)" % len(LOADED.encode("utf-8")))
 
 
 # ------------------------------------------------------------------------------------- profiles
@@ -152,7 +163,7 @@ def profile(role, inst):
     return {
         "id": str(uuid.uuid5(NS, "%s|%d" % (role["key"], inst))), "name": name, "description": desc,
         "type": role["module"], "configType": "profile", "version": EDITOR, "configs": configs,
-        "files": [{"name": "canyon.lua", "content": HELPER}],
+        "files": [{"name": "canyon.lua", "content": LOADED}],
         "createdAt": STAMP, "modifiedAt": STAMP, "virtualPath": "",
     }
 
@@ -209,6 +220,9 @@ def cxx():
     w("// The eight TAPE faders arrive as plain controllers, a message a step.")
     w("constexpr int kTapeChannel = %d, kTapeCc = %d, kHelloTapePlain = %d;" % (W.TAPE_CHANNEL, W.TAPE_CC, W.HELLO_TAPE_PLAIN))
     w("")
+    w("// How bright the lights that keep time are (0..127): rest, the pass, strikes, half strikes, landing; amber's green.")
+    w("constexpr int kLook[6] = {%s};" % ", ".join(map(str, W.LOOK)))
+    w("")
     w("// Test frames, made by the reference codec (grid/cywire.py).")
     w("struct Vector { const char* what; int op, role, session, seq; std::uint8_t payload[24]; int length; std::uint8_t frame[40]; int frameLength; };")
     vecs = [
@@ -219,6 +233,11 @@ def cxx():
         ("observe", "OBSERVE", 4, 5, 2, [2, 4, 0, 7, 127]),
         ("feedback", "FEEDBACK", 5, 77, 9, W.feedback_payload([(15, "ARMED", 0), (3, "LEVEL", 100)])),
         ("ack", "ACK", 1, 99, 8191, []),
+        ("clock", "CLOCK", 3, 77, 10, W.clock_payload(True, 1, 12, 37, 8000, 1360)),
+        ("clock, slow, struck anew", "CLOCK", 0, 77, 14, W.clock_payload(True, 0, 0, 700, 48000, 16320, True)),
+        ("grid", "GRID", 5, 77, 11, W.grid_payload((0x1111, 0x4444), (0x0101, 0x8000))),
+        ("steps", "STEPS", 0, 77, 12, W.steps_payload({0: (0x1111, 0x0001), 3: (0xFFFF, 0xFFFF)})),
+        ("look", "LOOK", 4, 77, 13, list(W.LOOK)),
         ("resync", "RESYNC", 127, 0, 0, []),
     ]
     w("constexpr Vector kVectors[] = {")

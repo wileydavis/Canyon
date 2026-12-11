@@ -285,11 +285,67 @@ Found while writing the manual, by asking the engine instead of the README.
   tapes, and BACK offered to drop eight tapes after every restart. Tapes
   with the same samples are made one again when they are read.
 
+## The lights that keep time (v0.4)
+
+Asked for after a first night on the real Grid: red for how things stand,
+amber for what is chosen, green for movement; a picture of the beat for the
+voice in hand; and a sweep that matches what is heard. Three decisions.
+
+**Where the picture goes.** The EN16s. The player does not read their sixteen
+lights for settings (a knob's setting is found by ear), and sixteen lights in
+four rows is a bar in four beats without any explaining. The faders' lights
+keep their jobs, since a fader's place is already in the hand. Each side's
+EN16 shows the voice last touched on that side; that voice's WHEN turns amber
+so the eye can find whose bar it is. A fader trembling between two steps is
+not a touch (it has to move two).
+
+**Who steps the lights.** The modules. A frame for every sixteenth, sent when
+the sixteenth is due, would arrive late by whatever the wire and the module
+take and by up to a 5 ms service; and four frames a beat to five modules is
+traffic the rig has already shown it dislikes. So a module is told once a
+beat where the bar is (CLOCK: the next sixteenth, how long until it is
+*heard*, a sixteenth's length and the swing, in 64ths of a millisecond) and
+runs its System timer a sixteenth at a time from there. What it lights comes
+separately and only when it changes: GRID for an EN16's bar, STEPS for the
+sixteenths a WHEN or STRIKE flashes on. Both carry two bars, of even and odd
+number, so a bar that differs from the one before is already on the module
+when its one arrives; the host leaves the old bar's slot alone for the first
+sixteenth of the new one, in case the module has not crossed the line yet.
+
+A module's timer is not exact and each step is timed from the one before, so
+lateness adds up between tellings. Two things bound it. The host tells a
+module only of the sixteenth it is already waiting for, and only while 30 ms
+remain (told later, it would be handed the one after and the one it was
+waiting for would never show). And a module that is told of the next
+sixteenth while still waiting to show the one before shows that one at once.
+With timers 3 ms late every time the pass is never more than 9 ms behind and
+never skips; the same holds in the stand-in runtime with a 7 ms clock.
+
+**What "heard" means.** The engine's picture of itself now carries the sample
+it was true at and the length of a sixteenth, so any sixteenth's sample is
+known. The app turns that into the moment it is heard: the time map (the
+same one the MIDI clock uses) says when the sound card took that sample, and
+the card's buffer is added. What Canyon cannot know is how long a frame takes
+to cross USB and the Grid to a module, or what the card adds beyond its
+buffer: `--light-offset` is for the sum of those, found by ear once.
+
+What the lights say will strike is worked out by the scheduler's own rule
+(WHEN under ENERGY's ceiling, offbeat voices sharing a tick they were folded
+onto, the rung of ghosts) from the same tables, and held against what the
+engine does strike, sixteenth by sixteenth, across ten settings of the
+instrument (`canyon --self-test`).
+
+Frames of lights are paced: two to a service for the lights that keep time,
+then one or two of the ordinary kind; a module's bar at most once in 60 ms,
+so a sweep of ENERGY does not flood it.
+
 ## Open questions for hardware
 
 Whether a helper file may send plain MIDI (the TAPE faders depend on it, and
-fall back to frames if not). Whether the colours read as warm, pale and cool
-on the modules' LEDs, and whether red and blue stand out from them. How the
+fall back to frames if not). How exact a module's timer is and how long a
+frame takes to reach it (the pass, `--light-offset`). Whether red, amber,
+green and blue read apart on the modules' LEDs at these brightnesses
+(`--look`). How the
 detent law feels on TIME and RETURN. What the sound card adds beyond its
 buffers (`--clock-offset`). Whether 16 ms per fader step is fine enough for
 scrubbing. Whether GEAR belongs under "body".

@@ -104,6 +104,9 @@ struct Shown {
     uint8_t sessionRec = 0;
     float sessionSeconds = 0.0f;
     uint8_t follow = 0;               // 0 Canyon's own pulse; 1 following another machine's clock; 2 following, and it has said Stop
+    // when this picture was true (the engine's own count of samples), and how long a sixteenth is now, in samples:
+    // with pos16 they say when any sixteenth is made, so lights elsewhere can be lined up with what is heard
+    double at = 0.0, per16 = 6000.0;
 };
 
 class Engine {

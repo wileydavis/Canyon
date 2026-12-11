@@ -6,6 +6,7 @@
 //   rx <hex>            a SysEx message from the Grid
 //   cc <ch> <num> <val> a plain controller from the Grid          -> plain 0|1
 //   run <ms>            let that much time pass (audio runs, the host is served every 5 ms)
+//   latency <ms>        how long after a sample is made it is heard (the lights are timed to that)
 //   begin | end         the host starts listening | stops
 //   get <what> [..]     param NAME | step NAME | started | armed | rolling | muted V | choke | cue V | in | tape V
 //   said                the lines the host has said since last asked
@@ -44,7 +45,7 @@ int main() {
     host.say = [&](const std::string& s) { said.push_back(s); };
 
     long long samples = 0;
-    double phase = 0.0;
+    double phase = 0.0, latency = 0.0;
     Shown shown;
     bool haveShown = false;
     auto now = [&] { return (double)samples / fs; };
@@ -52,7 +53,11 @@ int main() {
         feed.pump();
         haveShown = feed.latest(shown) || haveShown;
         std::vector<grid::Host::Bytes> out;
-        host.service(now(), haveShown ? &shown : nullptr, out);
+        // (when a sample is heard: `latency` after it is made; the lights are timed to that)
+        grid::Host::StepClock ck;
+        ck.run = shown.started != 0 && shown.follow != 2;
+        ck.pos = shown.pos16; ck.at = shown.at / fs + latency; ck.period = shown.per16 / fs;
+        host.service(now(), haveShown ? &shown : nullptr, out, haveShown ? &ck : nullptr);
         for (const auto& b : out) {
             std::printf("tx ");
             for (uint8_t x : b) std::printf("%02x", x);
@@ -93,6 +98,10 @@ int main() {
                 if (samples % 240 == 0) service();
             }
             service();
+        } else if (cmd == "latency") {
+            double ms = 0.0;
+            in >> ms;
+            latency = ms * 0.001;
         } else if (cmd == "begin") {
             host.begin(now());
             service();
@@ -126,6 +135,12 @@ int main() {
             }
             else if (what == "caught") { int r = 0, el = 0; std::istringstream rr(rest); rr >> r >> el; std::printf("val %d\n", host.caught(r, el) ? 1 : 0); }
             else if (what == "placeused") std::printf("val %d\n", e.placeUsed(std::atoi(rest.c_str())) ? 1 : 0);
+            // where time is, for the lights: sixteenths past the cycle's one at the moment `at` (seconds), a sixteenth's length, the cycle, FEEL
+            else if (what == "time") std::printf("val %.6f %.6f %.6f %d %.4f %d\n", shown.pos16, shown.at / fs + latency, shown.per16 / fs, shown.cycleTicks, (double)shown.value[globalParamId(GP_FEEL)], (int)shown.started);
+            else if (what == "strikes") { std::printf("val"); for (int v = 0; v < kVoices; ++v) std::printf(" %u", shown.strikes[v]); std::printf("\n"); }
+            else if (what == "selected") std::printf("val %d\n", host.selected(std::atoi(rest.c_str())));
+            else if (what == "bar") { int v = 0, b = 0; std::istringstream rr(rest); rr >> v >> b; const auto w = host.bar(v, b); std::printf("val %d %d\n", w.first, w.second); }
+            else if (what == "now") std::printf("val %.6f\n", now());
             else std::printf("val ?\n");
         }
         std::printf("ok\n");

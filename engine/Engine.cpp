@@ -1392,6 +1392,8 @@ void Engine::publish() {
     s.sessionRec = sessionRec_ ? 1 : 0;
     s.sessionSeconds = sessionRec_ ? (float)((double)(clock_ - sessionRecStart_) / fs_) : 0.0f;
     s.follow = (uint8_t)(extHold_ ? 2 : (slaved_ ? 1 : 0));
+    s.at = (double)clock_;
+    s.per16 = schedPeriod_;
     if (started_) {
         double ph = std::fmod((double)schedTick_ - (schedTime_ - (double)clock_) / schedPeriod_, (double)cycleTicks_);
         if (ph < 0.0) ph += (double)cycleTicks_;

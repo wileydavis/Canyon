@@ -6,7 +6,21 @@ rhythm, one too fast to count is a note, many at once is a room. The six Grid
 modules are the whole instrument; a screen is there to learn it by, and to be
 put away.
 
-This is v0.3.1. New since v0.2:
+This is v0.4: **the Grid's lights, redone.** Red is how things stand, amber is
+what is chosen or will strike, green is a strike landing, blue is something
+waiting on your hand. Each EN16 is one bar of sixteen steps for the voice you
+last touched on its side: amber where it will strike at WHEN and ENERGY as
+they are, with the pass running through it as a brighter red, green where it
+lands. The modules step those lights themselves, timed to when each sixteenth
+is heard; `--light-offset MS` trims that against your ears and `--look` sets
+how bright. `grid/README.md` has the whole table.
+
+**Load the six profiles again, once** (they are revision 2; a module on the
+old ones is refused and blinks red). Also in v0.4: the screen says "Cycle:
+1 bar" under a WHEN whose rung is longer than the cycle ("4 bars" in a cycle
+of one bar comes round every bar).
+
+What came with v0.3:
 
 - **Canyon's own Grid profiles** (`grid/`). Load six files onto one page of
   the Grid and there is nothing to map: the cable can go in any module, the
@@ -24,8 +38,8 @@ the knobs turned and the takes made since the last KEEP. Now a take rides
 along the trail as a turned knob does, and a restart is where you stopped.
 Nothing else changed: the sound, the profiles and the wire are v0.3's.
 
-None of v0.3 has run on a Mac or met a real Grid yet. What was checked, and
-how, is at the end.
+What was checked, and how, is at the end. The new lights have met no real
+module yet.
 
 ## Build and run (Mac)
 
@@ -278,6 +292,23 @@ on the root or the fifth, whichever falls between 43 and 64 Hz.
 
 `scores/` has the scores I used; the format is at the top of `tools/Script.h`.
 
+## First minutes with v0.4's lights
+
+1. Load the six profiles again (`grid/README.md`), `./build.sh`, start Canyon.
+2. STRIKE, and watch the left EN16: GROUND's four beats amber, the pass
+   running through them. Does the green land with the kick? If the lights
+   trail the sound, start with `--light-offset -10` and work from there; if
+   they lead it, a positive number.
+3. Touch any knob or fader of another voice: its bar takes over that side's
+   EN16 and its WHEN turns amber. Sweep ENERGY and watch the bar fill and
+   empty.
+4. If anything is too bright, too dim or the wrong shade, `--look` changes it
+   without loading profiles again.
+
+What I most need to hear back: whether the pass sits on the beat and what
+offset made it so; whether it ever skips or stutters; whether the four
+colours read at a glance.
+
 ## First hour with v0.3 on the real thing
 
 In this order, because each depends on the one before:
@@ -285,8 +316,7 @@ In this order, because each depends on the one before:
 1. `./build.sh`, then `./canyon --self-test`. If either complains, send me
    what it says: this version has not been compiled on a Mac.
 2. Load the six profiles on Canyon's page (`grid/README.md`). With Canyon not
-   running, every module should breathe dimly: warm at the left, pale in the
-   middle, cool at the right.
+   running, every module should breathe dim red.
 3. `./canyon --monitor --screen`, and step to that page. You should see six
    HELLO lines (each should end "tapes plain" on the two outer EF44), then
    "hands: all six modules are in". The screen's faders should all be solid,

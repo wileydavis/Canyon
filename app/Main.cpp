@@ -476,6 +476,11 @@ static void usage() {
         "  --rate HZ              sample rate (default 48000)\n"
         "  --buffer FRAMES        audio buffer (default 128)\n"
         "  --encoders MODE        factory profile only: auto | absolute | relative | twos   (default auto)\n"
+        "  --light-offset MS      the Grid's lights against the sound: raise it if the pass is seen before the step is\n"
+        "                         heard, lower it (below zero if need be) if it is seen after\n"
+        "  --look A,B,C,D,E[,F]   how bright those lights are, 0 to 127: a step at rest, the pass, a step that strikes,\n"
+        "                         one that half strikes, a strike landing; then how much green is in amber\n"
+        "                         (default 5,45,70,16,110,48)\n"
         "  --knob COUNTS          detents for an endless knob's whole range (default 80 on Canyon's profiles, where a\n"
         "                         hurried hand goes up to three times as far; 127 on the factory profile)\n"
         "  --trim DB              output drive, dB (default 0; more is louder and leans on the limiter)\n"
@@ -497,7 +502,7 @@ int main(int argc, char** argv) {
     std::string sessionsDir = "sessions", clockOutName, clockInName;
     bool list = false, doMap = false, doLearn = false, learnTape = false, hires = false, fresh = false, nullAudio = false;
     bool recordAll = false, clockOut = false, clockIn = false;
-    double sampleSeconds = 8.0, clockOffsetMs = 0.0;
+    double sampleSeconds = 8.0, clockOffsetMs = 0.0, lightOffsetMs = 0.0;
     bool serveScreen = true, openScreen = false;
     int inputCh = 1, buffer = 128, screenPort = 7373;
     double rate = 48000.0, trimDb = 0.0;
@@ -518,6 +523,19 @@ int main(int argc, char** argv) {
         else if (a == "--clock-out") { clockOut = true; if (i + 1 < argc && std::strncmp(argv[i + 1], "--", 2) != 0) clockOutName = next(); }
         else if (a == "--clock-in") { clockIn = true; clockInName = next(); }
         else if (a == "--clock-offset") clockOffsetMs = std::clamp(std::atof(next().c_str()), -100.0, 200.0);
+        else if (a == "--light-offset") lightOffsetMs = std::clamp(std::atof(next().c_str()), -300.0, 300.0);
+        else if (a == "--look") {
+            // rest,pass,strikes,half,landing[,amber's green]: how bright the lights that keep time are, 0..127
+            const std::string v = next();
+            size_t at = 0;
+            for (int i = 0; i < 6 && at < v.size(); ++i) {
+                const size_t comma = v.find(',', at);
+                const std::string one = v.substr(at, comma == std::string::npos ? std::string::npos : comma - at);
+                if (!one.empty()) app.host.look[i] = std::clamp(std::atoi(one.c_str()), 0, 127);
+                if (comma == std::string::npos) break;
+                at = comma + 1;
+            }
+        }
         else if (a == "--null-audio") nullAudio = true;   // no sound card: for testing the app itself
         else if (a == "--self-test") return selfTest(app);   // an imagined Grid on its factory profile
         else if (a == "--device") device = next();
@@ -722,8 +740,11 @@ int main(int argc, char** argv) {
 
     // ---- MIDI clock: Canyon's pulse for other machines, or another machine's for Canyon ----
     // Sound made now is heard after the sound card's buffers; a clock is lined up with what is heard.
-    const double latency = (double)dev.playback.internalPeriodSizeInFrames * (double)std::max<ma_uint32>(dev.playback.internalPeriods, 1u) /
-                           (double)std::max<ma_uint32>(dev.playback.internalSampleRate, 1u) + clockOffsetMs * 0.001;
+    const double soundLatency = (double)dev.playback.internalPeriodSizeInFrames * (double)std::max<ma_uint32>(dev.playback.internalPeriods, 1u) /
+                                (double)std::max<ma_uint32>(dev.playback.internalSampleRate, 1u);
+    const double latency = soundLatency + clockOffsetMs * 0.001;
+    // The Grid's lights keep time too, and are lined up with what is heard in the same way.
+    const double lightLatency = soundLatency + lightOffsetMs * 0.001;
     std::unique_ptr<RtMidiOut> clockOutPort;
     std::unique_ptr<RtMidiIn> clockInPort;
     ClockOut clockSender;
@@ -771,8 +792,8 @@ int main(int argc, char** argv) {
             }
         } catch (RtMidiError& err) { std::printf("clock in: %s\n", err.getMessage().c_str()); clockIn = false; }
     }
-    app.keepTime = clockOut || clockIn;
-    if (app.keepTime) std::printf("       (allowing %.1f ms for the sound card to turn samples into sound; --clock-offset MS adds to that)\n", latency * 1000.0);
+    app.keepTime = true;     // (the Grid's lights are timed to what is heard, clock or no clock)
+    if (clockOut || clockIn) std::printf("       (allowing %.1f ms for the sound card to turn samples into sound; --clock-offset MS adds to that)\n", latency * 1000.0);
 
     if (ma_device_start(&dev) != MA_SUCCESS) { std::printf("cannot start the sound card\n"); return 1; }
     if (clockOut) clockSender.start(&e, &app.timeMap, latency);
@@ -808,10 +829,20 @@ int main(int argc, char** argv) {
     std::thread gridThread([&] {
         std::vector<grid::Host::Bytes> out;
         Shown s;
+        grid::Host::StepClock ck;
         while (!gridStop.load()) {
             const bool have = feed.latest(s);
             out.clear();
-            app.host.service(app.now(), have ? &s : nullptr, out);
+            const double now = app.now();
+            const bool timed = have && app.timeMap.ready();
+            if (timed) {
+                // when the sample this picture was true at is HEARD, on the clock the host keeps
+                ck.run = s.started != 0 && s.follow != 2;
+                ck.pos = s.pos16;
+                ck.period = s.per16 / fs;
+                ck.at = now + (app.timeMap.wallOf(s.at) + lightLatency - steadyNow());
+            }
+            app.host.service(now, have ? &s : nullptr, out, timed ? &ck : nullptr);
             if (!out.empty()) app.sendOut(out);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }

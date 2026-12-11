@@ -130,7 +130,10 @@ inline void describe(const Shown& s, Described& d) {
             else {
                 const float own = (float)levelPeriod(w.level, s.cycleTicks);
                 const float now = strikeGap(w.level, s.ceiling, s.cycleTicks);
+                // (a rung longer than the cycle comes round with the cycle: "4 bars" in a cycle of one bar is every bar)
+                static const int asked[kLevels] = {0, 64, 32, 16, 8, 4, 2, 1};
                 if (now > own * 1.02f) d.u[id] = std::string("Energy: ") + levelName(std::min(w.level, (int)std::floor(s.ceiling + 0.001f)));
+                else if (w.level > 0 && asked[w.level] > s.cycleTicks) d.u[id] = "Cycle: " + std::to_string(s.cycleTicks / 16) + (s.cycleTicks / 16 == 1 ? " bar" : " bars");
             }
             if (rec) d.f[id] |= F_ALERT;
         }

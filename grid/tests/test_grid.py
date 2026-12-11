@@ -7,6 +7,7 @@ Every test starts a Grid from cold: six modules with Canyon's profiles on page 4
 Grid counts), wired to Canyon's real Grid host and engine. See gridsim.py for what is modelled and
 what is not. Nothing here has touched a real module.
 """
+import math
 import os
 import sys
 import unittest
@@ -26,8 +27,9 @@ POTS = ["FEEL", "GEAR", "DRIFT", "TRAIL"]
 SHORT = ["TOUCH", "HEAT", "SPACE", "MEMORY"]
 BUTTONS = ["STRIKE", "CHOKE", "BACK", "KEEP"]
 LEFT_EF44, MIDDLE_EF44, RIGHT_EF44, LEFT_EN16, PBF4, RIGHT_EN16 = range(6)
-WARM, PALE, COOL, RED, BLUE = (255, 96, 16), (200, 200, 200), (0, 200, 150), (255, 0, 0), (0, 80, 255)
-TINT = [WARM, PALE, COOL, WARM, PALE, COOL]
+# red: how things stand; amber: chosen, or will strike; green: a strike landing; blue: waiting on the hand
+RED, AMBER, GREEN, BLUE, MUTED, NO_HOST = (255, 0, 0), (255, 2 * W.LOOK[5], 0), (0, 255, 0), (0, 80, 255), (0, 20, 64), (40, 0, 0)
+REST, PASS, STRIKES, HALF, LANDING = (2 * v for v in W.LOOK[:5])      # an LED's value is twice a brightness
 
 
 def expected_surface():
@@ -95,6 +97,48 @@ class Grid(unittest.TestCase):
         d = self.led(mod, e)
         return (d["r"], d["g"], d["b"])
 
+    def start(self):
+        m = self.rig.mods[PBF4]
+        self.rig.do(lambda: m.button(8, True))
+        self.rig.do(lambda: m.button(8, False))
+
+    def time(self):
+        """Where time is, as the bench has it: sixteenths past the one at a moment (s), a sixteenth (s), the cycle, FEEL, started."""
+        v = [x for x in self.rig.bench.cmd("get time") if x.startswith("val ")][0].split()[1:]
+        return float(v[0]), float(v[1]), float(v[2]), int(v[3]), float(v[4]), int(v[5])
+
+    def heard(self, ms):
+        """The sixteenth heard nearest a moment of the rig's clock: (when, in the rig's ms; which of its bar)."""
+        pos, at, per, cyc, feel, _ = self.time()
+        off = self.rig.get("now") * 1000.0 - self.rig.now        # the bench's clock runs ahead of the rig's by this
+        t = (ms + off) / 1000.0
+        swing = min(1.0, max(0.0, feel / 0.6)) * 0.34 * per
+        j0 = math.floor(pos + (t - at) / per)
+        best = None
+        for j in range(j0 - 1, j0 + 3):
+            when = at + (j - pos) * per + (swing if j % 2 else 0.0)
+            if best is None or abs(when - t) < abs(best[0] - t):
+                best = (when, j % 16)
+        return best[0] * 1000.0 - off, best[1]
+
+    def passes(self, mod, since=0):
+        """Each time the pass came to a light of an EN16: (ms, which light). The pass is a brighter red, or green on a strike."""
+        out = []
+        for t, role, e, rgb, value, rate in self.rig.led_log:
+            if role == mod and t >= since and rate == 0 and ((rgb == RED and value == PASS) or rgb == GREEN):
+                if not out or out[-1] != (t, e):
+                    out.append((t, e))
+        return out
+
+    def mid_step(self):
+        """Let time run to the middle of a sixteenth, so that counting begins and ends between strikes."""
+        for _ in range(200):
+            pos = self.time()[0]
+            if 0.35 < pos - math.floor(pos) < 0.65:
+                return
+            self.rig.run(5)
+        self.fail("time is not moving")
+
     def frames_from(self, mod, since=0):
         out = []
         for t, role, data in self.rig.sysex_out:
@@ -157,15 +201,27 @@ class Grid(unittest.TestCase):
                 if (mod, e) == (PBF4, 8):
                     continue
                 d = self.led(mod, e)
-                self.assertEqual((d["r"], d["g"], d["b"]), TINT[mod], "module %d element %d is not its side's colour" % (mod, e))
+                self.assertIn((d["r"], d["g"], d["b"]), (RED, AMBER), "module %d element %d is neither red nor amber" % (mod, e))
                 self.assertEqual(d["rate"], 0, "module %d element %d is not steady" % (mod, e))
         # STRIKE breathes until time has started
         d = self.led(PBF4, 8)
-        self.assertEqual((d["r"], d["g"], d["b"]), PALE)
+        self.assertEqual((d["r"], d["g"], d["b"]), RED)
         self.assertGreater(d["rate"], 0)
-        # a knob's light is as bright as its value
-        ring = [k for k, v in TURN.items() if v == "BED RING"][0]
-        self.assertLessEqual(abs(self.led(*ring)["phase"] / 2 - 4 - 40 * self.param("BED RING")), 0.51)
+        # a pot's light is as bright as its value
+        gear = [k for k, v in ABS.items() if v == "GEAR"][0]
+        self.assertLessEqual(abs(self.led(*gear)["phase"] / 2 - 4 - 40 * self.param("GEAR")), 0.51)
+        # the voice each EN16 is showing has the amber WHEN; the others are red
+        self.assertEqual((self.rig.get("selected 0"), self.rig.get("selected 1")), (0, 4))
+        self.assertEqual([self.colour(LEFT_EF44, e) for e in range(4)], [AMBER, RED, RED, RED])
+        self.assertEqual([self.colour(RIGHT_EF44, e) for e in range(4)], [AMBER, RED, RED, RED])
+        # each EN16 is its voice's bar: amber where it will strike (faint where it half strikes), dim red where it rests
+        for mod, voice in ((LEFT_EN16, 0), (RIGHT_EN16, 4)):
+            strike, half = [int(x) for x in [l for l in self.rig.bench.cmd("get bar %d 0" % voice) if l.startswith("val ")][0].split()[1:]]
+            for i in range(16):
+                d = self.led(mod, i)
+                want = (AMBER, STRIKES) if strike >> i & 1 else (AMBER, HALF) if half >> i & 1 else (RED, REST)
+                self.assertEqual(((d["r"], d["g"], d["b"]), d["phase"]), want, "module %d light %d" % (mod, i))
+        self.assertEqual(self.passes(LEFT_EN16), [], "the pass ran before time had started")
 
     def test_every_knob_turns_its_own_parameter(self):
         self.up()
@@ -186,9 +242,11 @@ class Grid(unittest.TestCase):
                 self.rig.run(100)
                 self.assertAlmostEqual(self.param(name), before + d / 80.0, places=4, msg=name)
             self.assertEqual(self.inputs_from(mod, t0), [(mod, 20 + e, d & 127)], name)
-            # and its light followed (to the nearest of its forty steps)
-            if name not in stepped:
-                self.assertLessEqual(abs(self.led(mod, e)["phase"] / 2 - 4 - 40 * self.param(name)), 0.51, name)
+            # and the voice it belongs to is the one in hand: its side's EN16 shows that voice's bar, its WHEN is amber
+            voice = VOICES.index(name.split()[0]) if name.split()[0] in VOICES else None
+            if voice is not None:
+                self.assertEqual(self.rig.get("selected %d" % (voice // 4)), voice, name)
+                self.assertEqual(self.colour(LEFT_EF44 if voice < 4 else RIGHT_EF44, voice % 4), AMBER, name)
 
     def test_a_hurried_hand_goes_further_and_a_ladder_never_skips(self):
         self.up()
@@ -282,9 +340,13 @@ class Grid(unittest.TestCase):
         # PRESENCE pressed once each: every voice was muted by its own knob
         for v in range(8):
             self.assertEqual(self.rig.get("muted %d" % v), 1, VOICES[v])
-        mod, e = [k for k, v in PUSH.items() if v == "SNAP PRESENCE press"][0]
-        self.assertEqual(self.colour(mod, e), (36, 36, 36), "a muted voice's PRESENCE is not drained")
-        self.assertEqual(self.colour(LEFT_EF44, 2), (36, 36, 36), "a muted voice's WHEN is not drained")
+        self.assertEqual(self.colour(LEFT_EF44, 2), MUTED, "a muted voice's WHEN is not blue")
+        # (HAZE's PRESENCE was pressed last, so the right EN16 shows HAZE's bar: muted, it strikes nowhere)
+        self.assertEqual(self.rig.get("selected 1"), 7)
+        for i in range(16):
+            d = self.led(RIGHT_EN16, i)
+            if (d["r"], d["g"], d["b"]) != GREEN and d["phase"] != PASS:
+                self.assertEqual(((d["r"], d["g"], d["b"]), d["phase"]), (RED, REST), "a muted voice's bar shows a strike at %d" % i)
         # KEEP held: it waits, then says let go; let go, the place is kept
         self.rig.do(lambda: m.button(11, True))
         self.rig.run(200)
@@ -315,7 +377,7 @@ class Grid(unittest.TestCase):
         self.assertEqual(self.rig.get("armed"), 6)
         for at in ((wm, we), (mod, e)):
             d = self.led(*at)
-            self.assertEqual((d["r"], d["g"], d["b"], d["shape"]), RED + (3,), "an armed strip is not a slow red pulse")
+            self.assertEqual((d["r"], d["g"], d["b"], d["shape"]), RED + (2,), "an armed strip does not blink red")
         t0 = self.rig.now
         n0 = len(self.rig.plain_out)
         for v in range(1, 128):
@@ -340,7 +402,7 @@ class Grid(unittest.TestCase):
             self.rig.do(lambda: m.absolute(e, v))
             self.rig.run(6, slice_ms=3)
         self.rig.run(300)
-        self.assertEqual(self.colour(mod, e), COOL)
+        self.assertIn(self.colour(mod, e), (RED, AMBER))     # the tape under the head again: amber if an attack is there
 
     def test_a_page_change_lets_go_and_coming_back_waits(self):
         self.up()
@@ -377,7 +439,7 @@ class Grid(unittest.TestCase):
             self.assertEqual((d["r"], d["g"], d["b"]), BLUE, at)
             self.assertEqual(d["shape"], 0 if up else 1, at)
         # one that did not move is simply live
-        self.assertEqual(self.colour(MIDDLE_EF44, 5), PALE)
+        self.assertEqual(self.colour(MIDDLE_EF44, 5), RED)
         # brought part of the way: nothing; through where it was: caught, and it follows
         mm = self.rig.mods[MIDDLE_EF44]
         self.rig.do(lambda: mm.absolute(4, 6))
@@ -388,7 +450,7 @@ class Grid(unittest.TestCase):
             self.rig.run(45)
         self.rig.run(100)
         self.assertAlmostEqual(self.param("ENERGY"), 127 / 127.0, places=4)
-        self.assertEqual(self.colour(MIDDLE_EF44, 4), PALE)
+        self.assertEqual(self.colour(MIDDLE_EF44, 4), RED)
         rm = self.rig.mods[RIGHT_EF44]
         target = round(deep_was * 127)
         self.rig.do(lambda: rm.absolute(4, target))          # a TAPE fader put back exactly
@@ -402,7 +464,7 @@ class Grid(unittest.TestCase):
             st = m.state()
             self.assertFalse(st.admitted)
             d = self.led(mod, 0)
-            self.assertEqual((d["r"], d["g"], d["b"]), tuple(c // 4 for c in TINT[mod]))
+            self.assertEqual((d["r"], d["g"], d["b"]), NO_HOST)
             self.assertGreater(d["rate"], 0)
         hellos = len([1 for _, _, d in self.rig.sysex_out if W.decode(d)["op"] == W.OPS["HELLO"]])
         self.rig.run(3000)                                   # nobody home: each asks once a second, and is not answered
@@ -443,9 +505,156 @@ class Grid(unittest.TestCase):
         self.rig.run(10000)
         from_modules, from_host = len(self.rig.sysex_out) - a, len(self.rig.host_out) - b
         self.assertEqual(from_modules, 6 * 20)               # six heartbeats twice a second, and nothing else
-        self.assertLessEqual(from_host, 6 * 20 + 2 * 22)     # an answer to each, and STRIKE's light on and off each beat
+        # an answer to each; where the bar is, once a beat to each of the five that keep time; their bars and how
+        # bright again now and then; the phrase moving on the middle faders
+        self.assertLessEqual(from_host, 6 * 20 + 5 * 21 + 5 * 3 + 6 + 4)
         longest = max(len(d) for _, d in self.rig.host_out)
         self.assertLessEqual(longest, W.MAX_FRAME)
+
+    def test_the_pass_runs_with_what_is_heard(self):
+        self.up()
+        self.rig.bench.cmd("latency 28")                     # a sound card that takes 28 ms to turn samples into sound
+        self.start()
+        self.rig.run(300, slice_ms=1)
+        t0 = self.rig.now
+        self.rig.run(4000, slice_ms=1)                       # two bars, the modules' timers to the millisecond
+        for mod in (LEFT_EN16, RIGHT_EN16):
+            seen = self.passes(mod, t0)
+            self.assertGreaterEqual(len(seen), 30)
+            for (t, e), (t2, e2) in zip(seen, seen[1:]):
+                self.assertEqual(e2, (e + 1) % 16, "the pass skipped or repeated a step on module %d at %d ms" % (mod, t2))
+            for t, e in seen:
+                when, which = self.heard(t)
+                self.assertEqual(which, e, "module %d lit step %d as step %d was heard" % (mod, e, which))
+                self.assertLessEqual(abs(t - when), 3.0, "module %d lit step %d %.1f ms from when it is heard" % (mod, e, t - when))
+        # the first thing either EN16 showed was the one, and nothing before it
+        first = self.passes(LEFT_EN16)[0]
+        self.assertEqual(first[1], 0)
+        self.assertLessEqual(abs(first[0] - self.heard(first[0])[0]), 3.0)
+        # where GROUND lands the pass is green, elsewhere a brighter red
+        landed = sorted({e for t, role, e, rgb, value, rate in self.rig.led_log if role == LEFT_EN16 and t >= t0 and rgb == GREEN})
+        self.assertEqual(landed, [0, 4, 8, 12])
+        # the heartbeats went on at their own pace through all of it
+        beats = [t for t, role, d in self.rig.sysex_out if role == LEFT_EN16 and W.decode(d)["op"] == W.OPS["BEAT"] and t >= t0]
+        self.assertTrue(7 <= len(beats) <= 9, beats)
+
+    def test_a_strike_lights_its_when_green_and_strike_beats(self):
+        self.up()
+        self.start()
+        self.rig.run(600)
+        self.mid_step()
+        t0 = self.rig.now
+        before = [int(x) for x in [l for l in self.rig.bench.cmd("get strikes") if l.startswith("val ")][0].split()[1:]]
+        self.rig.run(8000)
+        self.mid_step()
+        after = [int(x) for x in [l for l in self.rig.bench.cmd("get strikes") if l.startswith("val ")][0].split()[1:]]
+        for voice in range(8):
+            mod, e = (LEFT_EF44 if voice < 4 else RIGHT_EF44), voice % 4
+            green = [t for t, role, el, rgb, value, rate in self.rig.led_log if role == mod and el == e and t >= t0 and rgb == GREEN]
+            self.assertEqual(len(green), after[voice] - before[voice], "%s struck %d times and its WHEN went green %d times" % (VOICES[voice], after[voice] - before[voice], len(green)))
+            if green:
+                self.assertEqual(self.colour(mod, e) in (RED, AMBER, GREEN), True)
+        self.assertGreater(after[0] - before[0], 12)         # (GROUND is on the beat: four bars of them)
+        # STRIKE beats red, brightest on the one
+        beats = [(t, value) for t, role, el, rgb, value, rate in self.rig.led_log if role == PBF4 and el == 8 and t >= t0 and rgb == RED and rate == 0 and value in (PASS, 254)]
+        self.assertTrue(15 <= len(beats) <= 17, len(beats))
+        self.assertEqual(len([1 for t, value in beats if value == 254]), 4)
+        for t, value in beats:
+            when, which = self.heard(t)
+            self.assertEqual(which % 4, 0)
+            self.assertLessEqual(abs(t - when), 25.0)        # (this rig's clock moves 5 ms at a time: timers up to that late)
+
+    def test_the_pass_survives_late_timers_a_new_pace_and_swing(self):
+        self.up()
+        self.start()
+        self.rig.run(500, slice_ms=7)                        # every timer up to 7 ms late, and each step timed from the last
+        t0 = self.rig.now
+        self.rig.run(6000, slice_ms=7)
+        seen = self.passes(LEFT_EN16, t0)
+        self.assertGreaterEqual(len(seen), 44)
+        for (t, e), (t2, e2) in zip(seen, seen[1:]):
+            self.assertEqual(e2, (e + 1) % 16, "late timers made the pass skip or repeat at %d ms" % t2)
+        for t, e in seen:
+            when, which = self.heard(t)
+            self.assertEqual(which, e)
+            self.assertLessEqual(when - t, 1.0, "a step was lit before it was heard")
+            self.assertLessEqual(t - when, 30.0, "late timers put the pass %.0f ms behind" % (t - when))
+        # faster, and with swing: the offbeat sixteenths are heard later and lit later
+        m = self.rig.mods[MIDDLE_EF44]
+        self.rig.do(lambda: m.encoder(0, 30))
+        p = self.rig.mods[PBF4]
+        self.rig.do(lambda: p.absolute(0, 76))
+        self.rig.run(3000)
+        self.rig.run(700, slice_ms=1)
+        t1 = self.rig.now
+        self.rig.run(3000, slice_ms=1)
+        seen = self.passes(RIGHT_EN16, t1)
+        gaps = []
+        for (t, e), (t2, e2) in zip(seen, seen[1:]):
+            self.assertEqual(e2, (e + 1) % 16)
+            if e % 2 == 0:
+                gaps.append(t2 - t)
+        for t, e in seen:
+            when, which = self.heard(t)
+            self.assertEqual(which, e)
+            self.assertLessEqual(abs(t - when), 3.0)
+        per = self.time()[2] * 1000.0
+        self.assertGreater(min(gaps), 1.25 * per, "swing did not reach the lights")
+
+    def test_the_bar_shown_follows_the_hand_and_the_cycle(self):
+        self.up()
+        self.start()
+        self.rig.run(400)
+        # KNOCK strikes on beat three: with a hand on one of its knobs the left EN16 is its bar
+        mod, e = [k for k, v in TURN.items() if v == "KNOCK RING"][0]
+        m = self.rig.mods[mod]
+        self.rig.do(lambda: m.encoder(e, 1))
+        self.rig.run(300)
+        self.assertEqual(self.rig.get("selected 0"), 1)
+        self.assertEqual([self.colour(LEFT_EF44, i) in (AMBER, GREEN) for i in range(4)], [False, True, False, False])
+        amber = [i for i in range(16) if self.colour(LEFT_EN16, i) in (AMBER, GREEN)]
+        self.assertEqual(amber, [8])
+        # GROUND once every two bars: the bar that has it shows it, the other is bare, and each is there on its one
+        w = self.rig.mods[LEFT_EF44]
+        step = self.rig.get("step GROUND WHEN")
+        self.rig.do(lambda: w.encoder(0, 3 - step))          # the rung "2 bars"
+        self.rig.run(300)
+        self.assertEqual(self.rig.get("selected 0"), 0)
+        t0 = self.rig.now
+        self.rig.run(8200, slice_ms=5)                       # four bars and a little
+        ones = [t for t, el in self.passes(LEFT_EN16, t0) if el == 0]
+        green = [t for t, role, el, rgb, value, rate in self.rig.led_log if role == LEFT_EN16 and el == 0 and t >= t0 and rgb == GREEN]
+        self.assertTrue(4 <= len(ones) <= 5 and len(green) in (2, 3), (ones, green))
+        # (between two of GROUND's bars, in the bare one, no light of the EN16 is amber)
+        bare = [t for t in ones if t not in green]
+        for t in bare:
+            ambers = [el for tt, role, el, rgb, value, rate in self.rig.led_log if role == LEFT_EN16 and t <= tt < t + 1900 and rgb == AMBER]
+            self.assertEqual(ambers, [], "a bar with no strike in it showed one")
+
+    def test_a_module_that_comes_again_and_canyon_stopping(self):
+        self.up()
+        self.start()
+        self.rig.run(1000)
+        self.rig.to_page(0)                                  # away: nothing of Canyon's runs there
+        self.rig.run(1000)
+        self.rig.to_page(3)                                  # and back while time runs
+        self.rig.run(1500)
+        self.rig.run(700, slice_ms=1)                        # (timers set while the rig's clock was coarse have run out)
+        t0 = self.rig.now
+        self.rig.run(2000, slice_ms=1)
+        for mod in (LEFT_EN16, RIGHT_EN16):
+            seen = self.passes(mod, t0)
+            self.assertGreaterEqual(len(seen), 15, "module %d does not keep time after coming back" % mod)
+            for t, e in seen:
+                when, which = self.heard(t)
+                self.assertEqual(which, e)
+                self.assertLessEqual(abs(t - when), 3.0)
+        self.rig.end()                                       # Canyon quits: nothing is left stepping
+        n = len(self.rig.led_log)
+        self.rig.run(1500)
+        self.assertEqual([x for x in self.rig.led_log[n:] if x[5] == 0], [], "a light was still being stepped after Canyon stopped")
+        for mod in self.rig.mods:
+            self.assertEqual(self.colour(mod, 0), NO_HOST)
 
     def test_a_refused_module_shows_it(self):
         self.stand()

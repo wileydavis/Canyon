@@ -1,8 +1,10 @@
--- Canyon's Grid helper, protocol 1. One file for all six modules; the System Setup of each profile says which
--- module it is, its instance and its hash. Forked from SF-000's helper (controllers/grid/lua/sf000.lua, its
--- revision 5) with the handshake, the pacing and the reception left exactly as they run on the rig. Canyon's own:
--- the SysEx identity (7D 43 59, so neither instrument hears the other's page), the lights, and the eight TAPE
--- faders, which send every step as a plain controller. Keep it under 15 KB.
+-- Canyon's Grid helper, protocol 1, profile revision 2. One file for all six modules; the System Setup of each
+-- profile says which module it is, its instance and its hash. Forked from SF-000's helper (controllers/grid/lua/
+-- sf000.lua, its revision 5) with the handshake, the pacing and the reception left exactly as they run on the rig.
+-- Canyon's own: the SysEx identity (7D 43 59, so neither instrument hears the other's page), the eight TAPE faders,
+-- which send every step as a plain controller, and the lights, which since revision 2 keep time by themselves: the
+-- module is told the tempo and where the bar is, and steps its own lights, so the pass lands when the step is heard.
+-- make.py takes the comment lines out of the copy inside each profile; what is loaded must stay under 15 KB.
 -- Page files are uploaded verbatim: Editor translates human API names only in event blocks, so the firmware's
 -- compact names are bound here, with the human names as the fallback a stand-in runtime uses.
 local element = ele or element
@@ -28,6 +30,7 @@ local M = {}
 local VER = 1
 local HELLO, OBSERVE, READY, INPUT, BEAT = 1, 2, 3, 4, 5
 local WELCOME, REJECT, FEEDBACK, ACK, RESYNC = 65, 66, 67, 68, 69
+local CLOCK, STEPS, GRID, LOOK = 70, 71, 72, 73
 local LAYER = 1
 local SILENT = 8         -- ticks (of 500 ms) with nothing from Canyon: it has gone
 local PULSE = 100        -- LED ticks a pulse runs before the next tick renews it
@@ -38,29 +41,29 @@ local GAP = 40           -- ms: a pot, an encoder or a fader that is not a TAPE 
 -- step, and a frame a GAP smears those moments by up to 40 ms. Each step goes at once as a plain controller, three
 -- bytes, as the factory profile sends it: channel 11 (10 counting from 0), numbers 102 to 109, GROUND to HAZE.
 local TAPE_CH, TAPE_CC = 10, 102
--- The lights. Each module glows its side of the instrument: the struck voices warm, the sung voices cool, the
--- middle pale. Red is only ever record; blue only ever a fader or pot waiting to be brought back.
-local WARM, PALE, COOL = {255, 96, 16}, {200, 200, 200}, {0, 200, 150}
-local TINT = {[0] = WARM, PALE, COOL, WARM, PALE, COOL}
--- state -> r, g, b, pattern (0 steady, 1 slow pulse, 2 fast blink, 3 ramp up, 4 ramp down)
-local function palette(t)
-  return {
-    [0] = {0, 0, 0, 0},                           -- OFF
-    [1] = {t[1], t[2], t[3], 0},                  -- LEVEL: as bright as its level
-    [2] = {t[1], t[2], t[3], 1},                  -- WAIT
-    [3] = {t[1], t[2], t[3], 0},                  -- FULL
-    [4] = {0, 80, 255, 3},                        -- PICKUP UP: bring it up
-    [5] = {0, 80, 255, 4},                        -- PICKUP DOWN: bring it down
-    [6] = {36, 36, 36, 0},                        -- MUTED: the colour drained
-    [7] = {0, 80, 255, 0},                        -- UNDO: BACK again puts it back
-    [8] = {255, 0, 0, 1},                         -- ARMED
-    [9] = {255, 0, 0, 0},                         -- TAKING
-    [10] = {t[1], t[2], t[3], 2},                 -- READY: let go now
-    [13] = {255, 0, 0, 2},                        -- FAULT (and any state this helper does not know)
-    [15] = {t[1] // 4, t[2] // 4, t[3] // 4, 1},  -- NO HOST: Canyon's page, and Canyon is not running
-  }
-end
-local PAL = palette(PALE)
+-- The lights: red is how things stand, amber is what is chosen or will strike, green is a strike landing now, and
+-- blue is something waiting on the hand (a fader to bring back, a muted voice, a BACK that can be undone).
+local RED, AMBER, GREEN = {255, 0, 0}, {255, 96, 0}, {0, 255, 0}
+-- how bright (0..127): a step at rest, the pass, a step that strikes, one that half strikes, a strike landing.
+-- Canyon sends its own (LOOK), so these are tuned from its command line and not by loading profiles again.
+local LK = {5, 45, 70, 16, 110}
+-- state -> r, g, b, pattern (0 steady, 1 slow pulse, 2 fast blink, 3 ramp up, 4 ramp down, 5 blink)
+local PAL = {
+  [0] = {0, 0, 0, 0},                           -- OFF
+  [1] = {255, 0, 0, 0},                         -- LEVEL: red, as bright as its level
+  [2] = {255, 0, 0, 1},                         -- WAIT
+  [3] = {255, 0, 0, 0},                         -- FULL
+  [4] = {0, 80, 255, 3},                        -- PICKUP UP: bring it up
+  [5] = {0, 80, 255, 4},                        -- PICKUP DOWN: bring it down
+  [6] = {0, 20, 64, 0},                         -- MUTED: waiting to be let back in
+  [7] = {0, 80, 255, 0},                        -- UNDO: BACK again puts it back
+  [8] = {255, 0, 0, 5},                         -- ARMED (and the session on tape): blinking
+  [9] = {255, 0, 0, 0},                         -- TAKING
+  [10] = {255, 96, 0, 2},                       -- READY: let go now
+  [11] = {255, 96, 0, 0},                       -- SELECTED: amber, as bright as its level
+  [13] = {255, 0, 0, 2},                        -- FAULT (and any state this helper does not know)
+  [15] = {40, 0, 0, 1},                         -- NO HOST: Canyon's page, and Canyon is not running
+}
 local FAULT, NOHOST = 13, 15
 local S
 
@@ -87,6 +90,7 @@ local function send(op, p)
 end
 
 local function clamp7(v) if v < 0 then return 0 elseif v > 127 then return 127 end return v end
+local function three(p, i) return p[i] | (p[i + 1] << 7) | (p[i + 2] << 14) end
 
 local function hello()
   local p = sevens(S.inst, 5)
@@ -107,32 +111,93 @@ local function paint(e, st, lv)
   local c = PAL[st] or PAL[FAULT]
   local k = kind(e)
   if k == "f" or k == "p" then potValue(element[e], lv) end
+  S.lv[e], S.fon[e] = lv, nil
+  S.was[e] = st
   if c[4] ~= 0 and S.led[e] == st then return end   -- a pattern already running is not begun again
   local a = ledIndex(element[e])
   led_color(a, LAYER, c[1], c[2], c[3])
   local pat = c[4]
   if pat == 0 then
     local v = 255
-    if st == 1 then v = lv * 2 end
+    if st == 1 or st == 11 then v = lv * 2 end
     led_animation_phase_rate_type(a, LAYER, v, 0, 0)
     led_timeout(a, LAYER, 0)
     S.anim[e] = nil
   else
     local rate, shape = 2, 3
-    if pat == 2 then rate, shape = 8, 2 elseif pat == 3 then rate, shape = 4, 0 elseif pat == 4 then rate, shape = 4, 1 end
+    if pat == 2 then rate, shape = 8, 2 elseif pat == 3 then rate, shape = 4, 0 elseif pat == 4 then rate, shape = 4, 1
+    elseif pat == 5 then rate, shape = 4, 2 end
     led_animation_phase_rate_type(a, LAYER, 0, rate, shape)
     led_timeout(a, LAYER, PULSE)
     S.anim[e] = rate
   end
-  S.led[e] = st
+  S.led[e], S.was[e] = st, st
 end
 
 local function paintAll(st)
   for e = 0, S.n - 1 do paint(e, st, 0) end
 end
 
+-- The lights that keep time. One colour, steady, at a brightness of 0..127.
+local function lit(e, c, v)
+  local a = ledIndex(element[e])
+  led_color(a, LAYER, c[1], c[2], c[3])
+  led_animation_phase_rate_type(a, LAYER, v * 2, 0, 0)
+  led_timeout(a, LAYER, 0)
+  S.anim[e], S.led[e] = nil, nil
+end
+
+-- An EN16 is one bar: sixteen lights, a row to a beat. S.g[parity] = {steps that strike, steps that half strike},
+-- for the bars of even and of odd number: the next bar's is here before the bar line is.
+local function cell(i, head)
+  local g = S.g[S.dpar]
+  local k = ((g[1] >> i) & 1) * 2 + ((g[2] >> i) & 1)
+  if head then
+    if k >= 2 then lit(i, GREEN, LK[5]) elseif k == 1 then lit(i, GREEN, LK[5] >> 1) else lit(i, RED, LK[2]) end
+  elseif k >= 2 then lit(i, AMBER, LK[3])
+  elseif k == 1 then lit(i, AMBER, LK[4])
+  else lit(i, RED, LK[1]) end
+end
+local function cells()
+  for i = 0, 15 do cell(i, i == S.head) end
+end
+
+-- A light that flashes as something lands: a WHEN knob green as its voice strikes, STRIKE on each beat.
+local function flash(e, on, k)
+  if on then
+    if kind(e) == "b" then lit(e, RED, k == 0 and 127 or LK[2]) else lit(e, GREEN, LK[5]) end
+    S.fon[e] = true
+  elseif S.fon[e] then
+    paint(e, S.was[e] or 0, S.lv[e] or 0)
+  end
+end
+
+-- One sixteenth, as it is heard: step k of the bar whose parity is par.
+local function step(k, par)
+  if S.g then
+    local was, o, n = S.head, S.g[S.dpar], S.g[par]
+    S.head, S.dpar = k, par
+    if o[1] ~= n[1] or o[2] ~= n[2] then cells()
+    else
+      if was then cell(was, false) end
+      cell(k, true)
+    end
+  end
+  local f = S.fl[par]
+  if f then
+    for e, m in pairs(f) do flash(e, (m >> k) & 1 == 1, k) end
+  end
+end
+
+-- Time has stopped: no pass, nothing landing.
+local function still()
+  if S.g and S.head then S.head = nil cells() end
+  for e, _ in pairs(S.fon) do flash(e, false, 0) end
+end
+
 local function lost()
   S.ses, S.admitted, S.ready = 0, false, false
+  S.ck.run, S.g, S.fl, S.head, S.dpar = false, nil, {}, nil, 0
   paintAll(NOHOST)
 end
 
@@ -155,8 +220,8 @@ end
 function M.init(self, role, mod, inst, rev, hash)
   S = {role = role, mod = mod, inst = inst, rev = rev, hash = hash, ses = 0, seq = 0, hseq = -1,
        admitted = false, ready = false, silent = 0, tick = 0, n = #KINDS[mod], kinds = KINDS[mod],
-       down = {}, led = {}, anim = {}, rejected = 0, gap = {}, pend = {}}
-  PAL = palette(TINT[role] or PALE)
+       down = {}, led = {}, anim = {}, rejected = 0, gap = {}, pend = {}, lv = {}, was = {}, fon = {}, fl = {},
+       dpar = 0, ms = 0, ck = {run = false, k = 0, par = 0, per = 8000, sw = 0, acc = 0}}
   -- the TAPE faders: the left EF44's are GROUND to DUST, the right's DEEP to HAZE (if this firmware can send plain MIDI)
   if midi_send then S.tape = (role == 0 and TAPE_CC) or (role == 2 and TAPE_CC + 4) or nil end
   -- Firmware counts the System element too. KINDS counts only physical controls;
@@ -173,8 +238,24 @@ function M.init(self, role, mod, inst, rev, hash)
   hello()
 end
 
+-- The System timer. While time runs it fires once a sixteenth (per and sw are in 64ths of a millisecond; sw is
+-- how much later the offbeat sixteenths come, which is swing), and the slow duties are done every half second of it.
 function M.tick(self)
-  timer_start(S.n, 500)
+  local ck, ms = S.ck, 500
+  if ck.run and S.admitted then
+    local k = ck.k
+    step(k, ck.par)
+    ck.k = (k + 1) & 15
+    if ck.k == 0 then ck.par = 1 - ck.par end
+    ck.acc = ck.acc + ck.per + ((k & 1) == 0 and ck.sw or -ck.sw)
+    ms = ck.acc >> 6
+    ck.acc = ck.acc & 63
+    if ms < 1 then ms = 1 end
+  end
+  timer_start(S.n, ms)
+  S.ms = S.ms + ms
+  if S.ms < 500 then return end
+  S.ms = 0
   S.tick = S.tick + 1
   if S.admitted then
     S.silent = S.silent + 1
@@ -239,6 +320,7 @@ function M.rx(hex)
     end
     if ses == 0 then return end
     S.ses, S.admitted, S.ready, S.silent, S.hseq, S.rejected = ses, true, false, 0, seq, 0
+    S.ck.run, S.g, S.fl, S.head, S.dpar = false, nil, {}, nil, 0
     paintAll(0)
     observe()
     send(READY, {})
@@ -254,6 +336,43 @@ function M.rx(hex)
       local e, st, lv = p[2 + 3 * i], p[3 + 3 * i], p[4 + 3 * i]
       if e < S.n then paint(e, st, lv) end
     end
+  elseif op == CLOCK and len == 10 then
+    -- p: 1 time is running, 2 the parity of the next sixteenth's bar, 4 the sixteenth before it is sounding now and
+    -- must be shown (time has just begun, or been struck anew); the next sixteenth (0..15); how long until it is
+    -- heard, ms; a sixteenth's length and the swing, in 64ths of a ms
+    local ck, par, k = S.ck, (p[1] >> 1) & 1, p[2] & 15
+    if (p[1] & 1) == 1 then
+      -- (this module's own timer may be running late: if it was still waiting to show the sixteenth before, that
+      -- is shown now and not passed over)
+      local bk = (k - 1) & 15
+      if (p[1] & 4) ~= 0 or (ck.run and ck.k == bk) then step(bk, k == 0 and 1 - par or par) end
+      ck.run, ck.par, ck.k, ck.per, ck.sw, ck.acc = true, par, k, three(p, 5), three(p, 8), 0
+      local d = p[3] | (p[4] << 7)
+      if d < 1 then d = 1 end
+      timer_start(S.n, d)
+    else
+      ck.run = false
+      still()
+      timer_start(S.n, 500)
+    end
+  elseif op == GRID and len == 12 then
+    -- the bars of even number, then of odd: the steps that strike, the steps that half strike
+    local o = S.g and S.g[S.dpar]
+    S.g = {[0] = {three(p, 1), three(p, 4)}, {three(p, 7), three(p, 10)}}
+    local g = S.g[S.dpar]
+    if not o or o[1] ~= g[1] or o[2] ~= g[2] then cells() end
+  elseif op == STEPS and len == 1 + 7 * (p[1] or 0) then
+    -- for each light listed: the sixteenths it flashes on, in bars of even number and of odd
+    local f = {[0] = {}, {}}
+    for i = 0, p[1] - 1 do
+      local e = p[2 + 7 * i]
+      if e < S.n then f[0][e], f[1][e] = three(p, 3 + 7 * i), three(p, 6 + 7 * i) end
+    end
+    S.fl = f
+  elseif op == LOOK and len >= 5 then
+    for i = 1, 5 do LK[i] = p[i] end
+    if len >= 6 then AMBER[2] = p[6] * 2 end
+    if S.g then cells() end
   end
 end
 

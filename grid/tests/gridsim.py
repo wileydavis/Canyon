@@ -3,9 +3,10 @@
 The six profiles in grid/profiles are loaded as they are (their event blocks and the helper file
 inside them) into six Lua machines that behave as far as these profiles can tell like six modules:
 Setup order, element registers, two's-complement encoders, momentary buttons, potmeters whose
-value register can be written without moving the cap, one-shot timers, page loads that let go of
-held buttons through the old page, SysEx in as a lowercase hex string, LED registers, page-local
-require, plain MIDI out. In firmware mode the helper meets what it meets on a module: only the
+value register can be written without moving the cap, one-shot timers (which fire when the rig's
+clock next moves, so a coarse clock is a late timer), page loads that let go of held buttons
+through the old page, SysEx in as a lowercase hex string, LED registers and a record of every
+light set, page-local require, plain MIDI out. In firmware mode the helper meets what it meets on a module: only the
 compact names, an element count that takes in System, no LED on System, SysEx unheard until it is
 asked for. What the modules send goes to build/canyon-gridbench, which is Canyon's real Grid host
 and real engine; what the host sends goes to every module, as the Grid passes it round.
@@ -25,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "..", ".."))
 
 MOCK = r"""
-local N, PAGE, X, Y, ROT, HOST_out, HOST_timer, HOST_page, HOST_plain, FIRMWARE, NO_PLAIN = ...
+local N, PAGE, X, Y, ROT, HOST_out, HOST_timer, HOST_page, HOST_plain, FIRMWARE, NO_PLAIN, HOST_led = ...
 element = {}
 local E = {}
 E.__index = E
@@ -72,6 +73,7 @@ function led_value(a, l, v) L(a, l).ph = byte(v) end
 function led_animation_phase_rate_type(a, l, ph, rate, typ)
   local x = L(a, l) x.ph, x.rate, x.typ = byte(ph), rate, typ
   assert(typ >= 0 and typ <= 3, "bad LED shape")
+  if l == 1 then HOST_led(a, x.r, x.g, x.b, x.ph, rate) end
 end
 function led_timeout(a, l, t) assert(t >= 0 and t <= 65535) L(a, l).to = t end
 function midi_sysex_send(...)
@@ -201,7 +203,8 @@ class Module:
         def page_req(i):
             self.pending_page = int(i)
 
-        rt.execute(MOCK, self.n, page, self.x, self.y, 0, out, timer, page_req, plain, self.firmware, self.no_plain)
+        led = lambda a, r, g, b, ph, rate: self.rig.led_log.append((self.rig.now, self.role, int(a), (int(r), int(g), int(b)), int(ph), int(rate)))
+        rt.execute(MOCK, self.n, page, self.x, self.y, 0, out, timer, page_req, plain, self.firmware, self.no_plain, led)
         g = rt.globals()
         for f in prof.get("files", []):
             name = f["name"][:-4] if f["name"].endswith(".lua") else f["name"]
@@ -376,6 +379,7 @@ class Rig:
         self.sysex_out = []                # every SysEx a module sent: (ms, role, bytes)
         self.plain_out = []                # every plain message: (ms, role, ch, cmd, p1, p2)
         self.host_out = []                 # every frame the host sent: (ms, bytes)
+        self.led_log = []                  # every light set on layer 1: (ms, role, element, (r, g, b), value, rate)
         self.canyon_page = page
         self.mods = {}
         for i, (name, typ, x, y) in enumerate(LAYOUT):

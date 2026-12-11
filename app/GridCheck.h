@@ -34,8 +34,52 @@ struct Imagined {
     std::array<int, 16> pos{};      // where its faders and pots stand
     std::array<int, 16> state{}, level{};   // its lights, as last told (-1: never)
     int acks = 0, welcomes = 0, rejects = 0, lastReject = 0;
+    // The lights that keep time, as the helper keeps them (grid/canyon.lua): its own clock, the bar an EN16 shows,
+    // the lights that flash as something lands. t is the time now, kept by whoever runs it; lag is how late its
+    // timer fires each time (a real module's timer is not exact, and each step is timed from the one before).
+    double t = 0.0, lag = 0.0;
+    bool ckRun = false, haveGrid = false, haveSteps = false;
+    int ckK = 0, ckPar = 0, dpar = 0, head = -1, clocks = 0;
+    int ckPer = 8000, ckSw = 0, ckAcc = 0;          // 64ths of a millisecond, as the helper counts
+    double ckNext = 0.0;
+    int bars[2][2] = {{0, 0}, {0, 0}};              // by the bar's parity: the steps that strike, that half strike
+    std::array<int, 16> flashMask[2];
+    std::array<bool, 16> flashing{};
+    std::array<int, 16> flashes{}, flashSteps{};    // how often each light came on; for how many sixteenths it was on
+    int look[6] = {-1, -1, -1, -1, -1, -1};
+    struct Stepped { double at; int k, par, cell; };
+    std::vector<Stepped> stepped;                   // every sixteenth it has shown: when, which, what its cell was
 
-    Imagined() { state.fill(-1); level.fill(-1); }
+    Imagined() { state.fill(-1); level.fill(-1); flashMask[0].fill(0); flashMask[1].fill(0); }
+    void still() { ckRun = false; head = -1; flashing.fill(false); }
+    void forget() { still(); haveGrid = haveSteps = false; dpar = 0; flashMask[0].fill(0); flashMask[1].fill(0); }
+    // 0 a step at rest, 1 one that half strikes, 2 one that strikes: what cell i of an EN16 shows
+    int cell(int i) const { return ((bars[dpar][0] >> i) & 1) * 2 + ((bars[dpar][1] >> i) & 1); }
+    void show(double at, int k, int par) {
+        if (haveGrid) { head = k; dpar = par; }
+        stepped.push_back({at, k, par, haveGrid ? cell(k) : -1});
+        for (int e = 0; e < 16; ++e) {
+            const bool on = ((flashMask[par][(size_t)e] >> k) & 1) != 0;
+            if (on && !flashing[(size_t)e]) ++flashes[(size_t)e];
+            if (on) ++flashSteps[(size_t)e];
+            flashing[(size_t)e] = on;
+        }
+    }
+    // its timer: every sixteenth due by now is shown, and the next timed from it
+    void keepTime(double now) {
+        t = now;
+        while (ckRun && admitted && ckNext + lag <= now + 1e-9) {
+            const double fired = ckNext + lag;
+            show(fired, ckK, ckPar);
+            const bool even = (ckK & 1) == 0;
+            ckK = (ckK + 1) & 15;
+            if (ckK == 0) ckPar = 1 - ckPar;
+            ckAcc += ckPer + (even ? ckSw : -ckSw);
+            const int ms = std::max(1, ckAcc >> 6);
+            ckAcc &= 63;
+            ckNext = fired + (double)ms / 1000.0;
+        }
+    }
     void at(int r) {
         role = r; hash = kRoleTable[r].hash; x = kRoleTable[r].col; y = -kRoleTable[r].row;
         instance = 1000003LL * (r + 1) + 77;
@@ -77,7 +121,7 @@ struct Imagined {
     Host::Bytes press(int e, bool down) { return input(kPressCc + (kind(e) == 'b' ? e - 8 : e), down ? 127 : 0); }
     Host::Bytes moved(int e, int v) { pos[(size_t)e] = v; return input(kind(e) == 'p' ? kPotCc + e : kMoveCc + e - 4, v); }
     Host::Bytes beat() { return frame(opBeat, {page}); }
-    void lost() { session = 0; admitted = ready = false; state.fill(stNoHost); level.fill(0); }
+    void lost() { session = 0; admitted = ready = false; state.fill(stNoHost); level.fill(0); forget(); }
 
     // What the helper does with a frame from Canyon; what it says back goes in back.
     void hear(const Host::Bytes& b, std::vector<Host::Bytes>& back) {
@@ -94,7 +138,7 @@ struct Imagined {
             if (f.op == opReject) { lost(); fault = true; ++rejects; lastReject = f.length > 5 ? f.payload[5] : 0; state.fill(stFault); return; }
             if (f.session == 0) return;
             session = f.session; admitted = true; ready = false; hseq = f.seq; fault = false; ++welcomes;
-            state.fill(stOff); level.fill(0);
+            state.fill(stOff); level.fill(0); forget();
             back.push_back(observe());
             back.push_back(frame(opReady, {}));
             ready = true;
@@ -109,9 +153,35 @@ struct Imagined {
             if (f.length != 1 + 3 * k) return;
             for (int i = 0; i < k; ++i) {
                 const int e = f.payload[(size_t)(1 + 3 * i)];
-                if (e < elements()) { state[(size_t)e] = f.payload[(size_t)(2 + 3 * i)]; level[(size_t)e] = f.payload[(size_t)(3 + 3 * i)]; }
+                if (e < elements()) { state[(size_t)e] = f.payload[(size_t)(2 + 3 * i)]; level[(size_t)e] = f.payload[(size_t)(3 + 3 * i)]; flashing[(size_t)e] = false; }
             }
         }
+        const auto& p = f.payload;
+        auto three = [&](int i) { return p[(size_t)i] | (p[(size_t)i + 1] << 7) | (p[(size_t)i + 2] << 14); };
+        if (f.op == opClock && f.length == 10) {
+            ++clocks;
+            const int par = (p[0] >> 1) & 1, k = p[1] & 15;
+            if (p[0] & 1) {
+                // (if its own timer is late and it was still waiting to show the sixteenth before, it shows that now)
+                const int bk = (k - 1) & 15;
+                if ((p[0] & 4) || (ckRun && ckK == bk)) show(t, bk, k == 0 ? 1 - par : par);
+                ckRun = true; ckPar = par; ckK = k; ckPer = three(4); ckSw = three(7); ckAcc = 0;
+                ckNext = t + (double)std::max(1, p[2] | (p[3] << 7)) / 1000.0;           // (a timer set afresh fires as late as any)
+            } else still();
+        }
+        if (f.op == opGrid && f.length == 12) {
+            for (int z = 0; z < 2; ++z) { bars[z][0] = three(6 * z); bars[z][1] = three(6 * z + 3); }
+            haveGrid = true;
+        }
+        if (f.op == opSteps && f.length >= 1 && f.length == 1 + 7 * p[0]) {
+            flashMask[0].fill(0); flashMask[1].fill(0);
+            for (int i = 0; i < p[0]; ++i) {
+                const int e = p[(size_t)(1 + 7 * i)];
+                if (e < elements()) { flashMask[0][(size_t)e] = three(2 + 7 * i); flashMask[1][(size_t)e] = three(5 + 7 * i); }
+            }
+            haveSteps = true;
+        }
+        if (f.op == opLook && f.length >= 5) for (int i = 0; i < 6 && i < f.length; ++i) look[i] = p[(size_t)i];
     }
 };
 
@@ -129,6 +199,8 @@ struct GridRig {
     long long samples = 0;
     double fs = 48000.0, phase = 0.0;
     int nextBeat = 0;
+    double latency = 0.0;                   // how long after a sample is made it is heard
+    int mostAtOnce = 0;                     // the most frames of lights the host has sent in one service
 
     GridRig() {
         e.setSynchronous(true);
@@ -149,17 +221,44 @@ struct GridRig {
     void toHost(const Host::Bytes& b) { host.receive(b.data(), b.size(), now()); }
     // One service of the host: its frames go to every module (as the Grid passes them round), and what the
     // modules say back goes to the host, until nobody has anything left to say.
+    // (in this rig a frame arrives the moment it is sent)
+    Host::StepClock clockNow() const {
+        Host::StepClock c;
+        c.run = shown.started != 0 && shown.follow != 2;
+        c.pos = shown.pos16; c.at = shown.at / fs + latency; c.period = shown.per16 / fs;
+        return c;
+    }
+    // When the sixteenth nearest a moment is heard, and which it is (counted from the cycle's one), by the engine's
+    // newest picture of itself. Offbeat sixteenths are heard later by the swing.
+    double heardNear(double at, long long* which = nullptr) const {
+        const double per = shown.per16 / fs, t0 = shown.at / fs + latency;
+        const double feel = shown.value[globalParamId(GP_FEEL)];
+        const double swing = std::min(1.0, std::max(0.0, feel / 0.6)) * 0.34 * per;
+        double best = 1e9, bestT = 0.0;
+        const long long j0 = (long long)std::floor(shown.pos16 + (at - t0) / per);
+        for (long long j = j0 - 1; j <= j0 + 2; ++j) {
+            const double T = t0 + ((double)j - shown.pos16) * per + ((j & 1) ? swing : 0.0);
+            if (std::fabs(T - at) < best) { best = std::fabs(T - at); bestT = T; if (which) *which = ((j % shown.cycleTicks) + shown.cycleTicks) % shown.cycleTicks; }
+        }
+        return bestT;
+    }
     void service() {
         feed.pump();
         haveShown = feed.latest(shown) || haveShown;
+        for (auto& m : mod) m.keepTime(now());
         std::vector<Host::Bytes> out;
-        host.service(now(), haveShown ? &shown : nullptr, out);
-        for (int guard = 0; !out.empty() && guard < 8; ++guard) {
+        Host::StepClock c = clockNow();
+        // (the host hands over a few frames a service; here it is served until it has nothing more to say)
+        for (int guard = 0; guard < 64; ++guard) {
+            out.clear();
+            host.service(now(), haveShown ? &shown : nullptr, out, haveShown ? &c : nullptr);
+            if (out.empty()) break;
             std::vector<Host::Bytes> back;
+            int lights = 0;                 // (answers to what a module said go at once; what Canyon says unasked is paced)
+            for (const auto& b : out) { Frame f; if (decode(b.data(), b.size(), f) && (f.op == opFeedback || f.op >= opClock)) ++lights; }
+            mostAtOnce = std::max(mostAtOnce, lights);
             for (const auto& b : out) { sent.push_back(b); for (auto& m : mod) m.hear(b, back); }
             for (const auto& b : back) toHost(b);
-            out.clear();
-            host.service(now(), haveShown ? &shown : nullptr, out);
         }
     }
     // Let time pass: audio runs, the host is served every 5 ms, admitted modules beat every 500 ms.
@@ -246,8 +345,16 @@ inline int gridCheck(int* count = nullptr, bool quiet = false) {
         check(wrong == 0, "%d faders and pots are not where they stand after the modules came in", wrong);
         // every light has been told what to be
         int dark = 0;
-        for (auto& m : R.mod) for (int e = 0; e < m.elements(); ++e) if (m.state[(size_t)e] < 0 || R.host.fed(m.role, e).first != m.state[(size_t)e]) ++dark;
+        for (auto& m : R.mod) {
+            if ((int)kRoleTable[m.role].module == modEN16) { if (!m.haveGrid) dark += 16; continue; }   // an EN16 is told its bar, not its lights
+            for (int e = 0; e < m.elements(); ++e) if (m.state[(size_t)e] < 0 || R.host.fed(m.role, e).first != m.state[(size_t)e]) ++dark;
+        }
         check(dark == 0, "%d lights were never told what to be", dark);
+        {
+            int unlit = 0;
+            for (auto& m : R.mod) for (int i = 0; i < 6; ++i) if (m.look[i] != kLook[i]) ++unlit;
+            check(unlit == 0, "the modules were not told how bright to be (%d numbers missing)", unlit);
+        }
         const Control* strike = R.ctl("STRIKE");
         check(R.mod[4].state[(size_t)strike->element] == stWait, "before the first strike STRIKE's light is not waiting (state %d)", R.mod[4].state[(size_t)strike->element]);
 
@@ -280,22 +387,18 @@ inline int gridCheck(int* count = nullptr, bool quiet = false) {
         check(R.mod[4].state[(size_t)strike->element] != stWait, "STRIKE's light is still waiting once time runs");
         // the beat on STRIKE's light: over a bar it is bright at least four times and dim between
         {
-            int rises = 0;
-            bool was = false;
-            for (int i = 0; i < 400; ++i) {
-                R.run(0.005);
-                const bool lit = R.mod[4].state[(size_t)strike->element] == stFull || R.mod[4].level[(size_t)strike->element] >= 30;
-                if (lit && !was) ++rises;
-                was = lit;
-            }
+            // the PBF4 flashes STRIKE itself, on each beat it is told of
+            const int before = R.mod[4].flashes[(size_t)strike->element];
+            R.run(2.0);
+            const int rises = R.mod[4].flashes[(size_t)strike->element] - before;
             check(rises >= 3 && rises <= 5, "STRIKE's light does not beat with the pulse (%d flashes in a bar)", rises);
         }
         const Control* pres = R.ctl("SNAP PRESENCE");
         R.toHost(R.mod[3].press(pres->element, true)); R.toHost(R.mod[3].press(pres->element, false)); R.run(0.2);
         check(R.e.muted(SNAP), "pressing PRESENCE did not mute");
-        check(R.mod[3].state[(size_t)pres->element] == stMuted && R.mod[0].state[(size_t)R.ctl("SNAP WHEN")->element] == stMuted, "a muted voice does not show drained on PRESENCE and WHEN");
+        check(R.mod[0].state[(size_t)R.ctl("SNAP WHEN")->element] == stMuted, "a muted voice does not show blue on its WHEN");
         R.toHost(R.mod[3].press(pres->element, true)); R.toHost(R.mod[3].press(pres->element, false)); R.run(0.2);
-        check(!R.e.muted(SNAP) && R.mod[3].state[(size_t)pres->element] == stLevel, "pressing PRESENCE again did not bring the voice back");
+        check(!R.e.muted(SNAP) && R.mod[0].state[(size_t)R.ctl("SNAP WHEN")->element] == stSelected, "pressing PRESENCE again did not bring the voice back, in amber as the one last touched (state %d)", R.mod[0].state[(size_t)R.ctl("SNAP WHEN")->element]);
         // an edge said twice does nothing twice
         R.toHost(R.mod[3].press(pres->element, true)); R.toHost(R.mod[3].press(pres->element, true)); R.toHost(R.mod[3].press(pres->element, false)); R.run(0.1);
         check(R.e.muted(SNAP), "a press said twice toggled twice");
@@ -305,7 +408,12 @@ inline int gridCheck(int* count = nullptr, bool quiet = false) {
         const Control* energy = R.ctl("ENERGY");
         R.toHost(R.mod[1].moved(energy->element, 100)); R.run(0.3);
         check(std::fabs(R.e.param(energy->id) - 100.0f / 127.0f) < 1e-4f, "ENERGY did not follow its fader");
-        check(R.mod[1].level[(size_t)energy->element] == 4 + (int)std::lround(40.0 * 100.0 / 127.0), "ENERGY's light does not follow it");
+        {
+            // the middle EF44's four fader lights are the phrase: one quarter of the cycle lit, and it moves on
+            auto lit = [&] { int n = 0, at = -1; for (int e = 4; e < 8; ++e) if (R.mod[1].level[(size_t)e] == kLook[1]) { ++n; at = e - 4; } return n == 1 ? at : -1; };
+            const int a = lit();
+            check(a == std::min(3, (int)(4.0 * R.shown.pos16 / (double)R.shown.cycleTicks)), "the phrase is not shown on the middle faders (quarter %d at %.1f sixteenths)", a, R.shown.pos16);
+        }
 
         // ---- a take: hold WHEN, push the TAPE fader, one plain message a step ----
         const Control* lw = R.ctl("LINE WHEN");
@@ -325,7 +433,7 @@ inline int gridCheck(int* count = nullptr, bool quiet = false) {
         check(R.mod[2].state[(size_t)lt->element] == stPickupDown, "after a take the fader's light does not say bring it back down (state %d)", R.mod[2].state[(size_t)lt->element]);
         for (int v = 126; v >= 0; v -= 3) { tape(v); R.run(0.01); }
         tape(0); R.run(0.2);
-        check(R.mod[2].state[(size_t)lt->element] == stLevel, "the fader's light did not come back once the tape was picked up (state %d)", R.mod[2].state[(size_t)lt->element]);
+        check(R.mod[2].state[(size_t)lt->element] == stLevel || R.mod[2].state[(size_t)lt->element] == stSelected, "the fader's light did not come back once the tape was picked up (state %d)", R.mod[2].state[(size_t)lt->element]);
         check(R.mod[2].level[(size_t)lt->element] >= 6, "a parked TAPE fader shows nothing under the head");
         // the light reads the tape: over the whole strip it is not one flat level
         {
@@ -467,7 +575,7 @@ inline int gridCheck(int* count = nullptr, bool quiet = false) {
             while (R.e.popNote(nt)) asks += nt.kind == Note::SessionAsk ? 1 : 0;
             check(asks == 1, "holding PULSE's knob on the Grid did not ask for the session to be recorded (%d)", asks);
             R.e.sessionRecording(true); R.run(0.3);
-            check(R.mod[1].state[(size_t)pulse->element] == stTaking, "PULSE's light is not red while the session is recorded (state %d)", R.mod[1].state[(size_t)pulse->element]);
+            check(R.mod[1].state[(size_t)pulse->element] == stArmed, "PULSE's light does not blink while the session is recorded (state %d)", R.mod[1].state[(size_t)pulse->element]);
             R.e.sessionRecording(false); R.run(0.3);
             check(R.mod[1].state[(size_t)pulse->element] == stLevel, "PULSE's light did not come back when the recording stopped");
         }
@@ -479,6 +587,208 @@ inline int gridCheck(int* count = nullptr, bool quiet = false) {
         int nohost = 0;
         for (auto& m : R.mod) nohost += (!m.admitted && m.state[0] == stNoHost) ? 1 : 0;
         check(nohost == kRoles && R.shown.choke == 0, "stopping does not let go and drop the lights (%d modules told)", nohost);
+    }
+    // ---- the lights that keep time -------------------------------------------------------------
+    // A rig with the hands somewhere sensible, the six modules in, and time not yet started.
+    auto ready = [](GridRig& R) {
+        R.mod[1].pos[4] = 83; R.mod[1].pos[5] = 64; R.mod[1].pos[6] = 64; R.mod[1].pos[7] = 25;      // ENERGY, WEIGHT, LIGHT, TENSION
+        R.mod[4].pos[1] = 64; R.mod[4].pos[4] = 76; R.mod[4].pos[5] = 44; R.mod[4].pos[6] = 38; R.mod[4].pos[7] = 64;   // GEAR; TOUCH, HEAT, SPACE, MEMORY
+        R.run(0.05); R.helloAll(); R.run(0.6);
+        R.mostAtOnce = 0;
+    };
+    auto press = [](GridRig& R, const char* name) {
+        const Control* c = R.ctl(name);
+        R.toHost(R.mod[(size_t)c->module].press(c->element, true)); R.toHost(R.mod[(size_t)c->module].press(c->element, false));
+    };
+    auto rung = [](GridRig& R, const char* name, int place) {       // a clicking knob, turned to a place
+        const Control* c = R.ctl(name);
+        const int d = place - R.e.steppedIndex(c->id);
+        if (d != 0) R.toHost(R.mod[(size_t)c->module].turn(c->element, d));
+    };
+    // Let time pass, holding every sixteenth a module shows against when the engine's own count says it is heard.
+    // Returns the worst a step was off, in seconds; *order: how many steps did not follow the one before.
+    // (the first sixteenth after time starts is counted apart: it cannot be told of before it is known of)
+    struct Kept { double worst = 0.0, early = 0.0, first = 0.0; int outOfOrder = 0, wrongStep = 0, shown = 0; };
+    auto keep = [](GridRig& R, double seconds, Kept& k) {
+        std::array<size_t, kRoles> seen{};
+        for (int r = 0; r < kRoles; ++r) seen[(size_t)r] = R.mod[(size_t)r].stepped.size();
+        const int n = (int)std::lround(seconds / 0.01);
+        for (int i = 0; i < n; ++i) {
+            R.run(0.01);
+            for (int r = 0; r < kRoles; ++r) {
+                auto& st = R.mod[(size_t)r].stepped;
+                for (size_t j = seen[(size_t)r]; j < st.size(); ++j) {
+                    long long which = 0;
+                    const double heard = R.heardNear(st[j].at, &which);
+                    if (j == 0) k.first = std::max(k.first, std::fabs(st[j].at - heard));
+                    else { k.worst = std::max(k.worst, std::fabs(st[j].at - heard)); k.early = std::max(k.early, heard - st[j].at); }
+                    if ((int)(which % 16) != st[j].k) ++k.wrongStep;
+                    if (j > 0 && st[j].k != ((st[j - 1].k + 1) & 15)) ++k.outOfOrder;
+                    ++k.shown;
+                }
+                seen[(size_t)r] = st.size();
+            }
+        }
+    };
+    {
+        GridRig R;
+        ready(R);
+        int running = 0, bars = 0;
+        for (auto& m : R.mod) { running += m.ckRun ? 1 : 0; bars += m.haveGrid ? 1 : 0; }
+        check(running == 0 && bars == 2, "before time starts a module's clock runs, or an EN16 has no bar to show (%d running, %d with a bar)", running, bars);
+        // GROUND is on the beat and KNOCK on beat three: the left EN16 shows GROUND's bar, the voice nothing else has been touched since
+        check(R.host.selected(0) == GROUND && R.host.selected(1) == DEEP, "the voices shown to begin with are not GROUND and DEEP");
+        check(R.mod[3].bars[0][0] == 0x1111 && R.mod[3].bars[1][0] == 0x1111 && R.mod[3].cell(4) == 2 && R.mod[3].cell(5) == 0, "the left EN16 does not show GROUND on the four beats (%04x)", R.mod[3].bars[0][0]);
+        check(R.mod[0].state[0] == stSelected && R.mod[0].state[1] == stLevel && R.mod[2].state[0] == stSelected, "the WHEN of the voice an EN16 shows is not amber, or another is");
+        press(R, "STRIKE");
+        Kept k;
+        keep(R, 8.0, k);                                 // four bars at 120
+        check(k.shown >= 5 * 62 && k.shown <= 5 * 66, "five modules did not each show the sixteenths of four bars (%d steps shown)", k.shown);
+        check(k.outOfOrder == 0 && k.wrongStep == 0, "a module skipped a sixteenth, showed one twice or showed the wrong one (%d out of order, %d wrong)", k.outOfOrder, k.wrongStep);
+        check(k.worst < 0.002, "a sixteenth was shown %.1f ms from when it is heard", k.worst * 1000.0);
+        check(k.first < 0.025, "the one that starts time was shown %.1f ms late", k.first * 1000.0);
+        check(R.mod[1].clocks == 0 && R.mod[1].stepped.empty(), "the middle EF44 was given a clock");
+        check(R.mod[3].stepped.front().k == 0 && R.mod[3].stepped.front().cell == 2, "the first sixteenth shown is not the one, with GROUND landing on it (step %d)", R.mod[3].stepped.front().k);
+        // traffic: a module is told where the bar is about once a beat, and the host never says much at once
+        int clocks = 0;
+        for (auto& m : R.mod) clocks += m.clocks;
+        check(clocks >= 5 * 12 && clocks <= 5 * 22, "the modules were not told where the bar is about once a beat (%d times in sixteen beats)", clocks);
+        check(R.mostAtOnce <= 3, "the host sent %d frames in one service", R.mostAtOnce);
+
+        // a hand on KNOCK: the left EN16 is KNOCK's bar now, and its WHEN the amber one
+        const Control* kr = R.ctl("KNOCK RING");
+        R.toHost(R.mod[3].turn(kr->element, 1)); R.run(0.2);
+        check(R.host.selected(0) == KNOCK && R.mod[3].bars[0][0] == 0x0100 && R.mod[0].state[1] == stSelected && R.mod[0].state[0] == stLevel,
+              "turning one of KNOCK's knobs did not put KNOCK's bar on the left EN16 (voice %d, bar %04x)", R.host.selected(0), R.mod[3].bars[0][0]);
+        // a fader that only trembles between two steps chooses nothing; one that is moved does
+        R.host.plain(kTapeChannel, kTapeCc + SNAP, 1, R.now()); R.run(0.05);
+        R.host.plain(kTapeChannel, kTapeCc + SNAP, 0, R.now()); R.run(0.1);
+        check(R.host.selected(0) == KNOCK, "a TAPE fader trembling by one step took the EN16 from the voice in hand");
+        R.host.plain(kTapeChannel, kTapeCc + SNAP, 9, R.now()); R.run(0.2);
+        check(R.host.selected(0) == SNAP, "moving SNAP's TAPE fader did not put SNAP's bar on the left EN16");
+        // muted, it strikes nowhere: its bar is bare and its WHEN blue
+        press(R, "SNAP PRESENCE"); R.run(0.2);
+        check(R.e.muted(SNAP) && R.mod[3].bars[0][0] == 0 && R.mod[3].bars[0][1] == 0 && R.mod[0].state[2] == stMuted, "a muted voice still shows strikes on its bar (%04x)", R.mod[3].bars[0][0]);
+        press(R, "SNAP PRESENCE"); R.run(0.2);
+        check(R.mod[3].bars[0][0] == 0x1010, "SNAP let back in does not show beats two and four (%04x)", R.mod[3].bars[0][0]);
+
+        // the pace changes: forty beats a minute faster, and the lights stay with what is heard
+        const Control* pulse = R.ctl("PULSE");
+        R.toHost(R.mod[1].turn(pulse->element, 40));
+        Kept g;
+        keep(R, 4.0, g);
+        check(g.outOfOrder == 0 && g.wrongStep == 0 && g.worst < 0.012, "a change of pace lost the lights (%d out of order, %d wrong, %.1f ms off)", g.outOfOrder, g.wrongStep, g.worst * 1000.0);
+        Kept g2;
+        keep(R, 3.0, g2);
+        check(g2.outOfOrder == 0 && g2.wrongStep == 0 && g2.worst < 0.002, "at the new pace a sixteenth is shown %.1f ms from when it is heard", g2.worst * 1000.0);
+        // swing: the offbeat sixteenths are heard later, and shown later
+        const Control* feel = R.ctl("FEEL");
+        R.toHost(R.mod[4].moved(feel->element, 76)); R.run(1.0);
+        Kept sw;
+        keep(R, 3.0, sw);
+        check(sw.outOfOrder == 0 && sw.wrongStep == 0 && sw.worst < 0.0025, "with swing a sixteenth is shown %.1f ms from when it is heard", sw.worst * 1000.0);
+        {
+            // (and the swing is really there: offbeat sixteenths come more than a tenth of a sixteenth late)
+            const auto& st = R.mod[5].stepped;
+            const size_t n = st.size();
+            const double per = R.shown.per16 / R.fs;
+            double evenToOdd = 0.0;
+            for (size_t j = n - 8; j + 1 < n; ++j) if ((st[j].k & 1) == 0) evenToOdd = st[j + 1].at - st[j].at;
+            check(evenToOdd > 1.25 * per, "swing does not reach the lights (an offbeat sixteenth %.3f of a sixteenth after the one before)", evenToOdd / per);
+        }
+        R.toHost(R.mod[4].moved(feel->element, 0)); R.run(1.0);
+
+        // STRIKE again while time runs: the nearest beat is renamed the one, and the lights with it
+        {
+            while (std::fmod(R.shown.pos16, 16.0) < 9.2 || std::fmod(R.shown.pos16, 16.0) > 9.8) R.run(0.005);
+            press(R, "STRIKE");
+            R.run(0.4);
+            Kept a;
+            keep(R, 2.0, a);
+            check(a.wrongStep == 0 && a.worst < 0.002, "after STRIKE renamed the one the lights are not on the engine's count (%d wrong, %.1f ms)", a.wrongStep, a.worst * 1000.0);
+        }
+        // a module that comes again (its page was changed and changed back) is told everything again
+        {
+            R.mod[5].lost();
+            R.toHost(R.mod[5].hello()); R.run(0.5);
+            check(R.mod[5].admitted && R.mod[5].ckRun && R.mod[5].haveGrid && R.mod[5].look[0] == kLook[0], "a module that came again was not told the bar, the clock and how bright");
+            Kept a;
+            keep(R, 1.5, a);
+            check(a.outOfOrder == 0 && a.wrongStep == 0 && a.worst < 0.002, "a module that came again does not keep time (%d out of order, %.1f ms)", a.outOfOrder, a.worst * 1000.0);
+        }
+        // the modules gone, nothing is left stepping
+        R.host.end(); R.run(0.2);
+        int still = 0;
+        for (auto& m : R.mod) still += (!m.ckRun && m.head < 0) ? 1 : 0;
+        check(still == kRoles, "stopping Canyon left %d modules' lights stepping", kRoles - still);
+    }
+    // ---- a sound card that takes its time, and modules whose timers run late ----
+    {
+        GridRig R;
+        R.latency = 0.034;
+        ready(R);
+        press(R, "STRIKE");
+        Kept k;
+        keep(R, 4.0, k);
+        check(k.outOfOrder == 0 && k.wrongStep == 0 && k.worst < 0.002, "with 34 ms between a sample made and heard, a sixteenth is shown %.1f ms from when it is heard", k.worst * 1000.0);
+        check(R.mod[3].stepped.front().k == 0 && k.first < 0.002, "with a slow sound card the one that starts time is not shown as it is heard (step %d, %.1f ms off)", R.mod[3].stepped.front().k, k.first * 1000.0);
+        for (auto& m : R.mod) m.lag = 0.003;            // every timer fires three thousandths late, and each step is timed from the last
+        Kept l;
+        keep(R, 6.0, l);
+        check(l.outOfOrder == 0 && l.wrongStep == 0, "late timers made a module skip or repeat a sixteenth (%d out of order, %d wrong)", l.outOfOrder, l.wrongStep);
+        check(l.worst < 0.020 && l.early < 0.002, "late timers put the lights %.1f ms behind (and %.1f ms ahead)", l.worst * 1000.0, l.early * 1000.0);
+    }
+    // ---- what the lights say will strike is what strikes ----
+    {
+        GridRig R;
+        ready(R);
+        rung(R, "PULSE", 120); R.run(0.1);              // (180 beats a minute: more bars to the second)
+        press(R, "STRIKE");
+        // Over some bars: every strike the engine makes falls on a sixteenth lit for that voice, and every lit one is struck.
+        auto agree = [&](double seconds, const char* what) {
+            R.run(1.2);                                 // (what was just changed has settled)
+            const int cyc = R.shown.cycleTicks;
+            std::vector<int> struck((size_t)(kVoices * cyc), 0), passed((size_t)cyc, 0);
+            uint32_t was[kVoices];
+            for (int v = 0; v < kVoices; ++v) was[v] = R.shown.strikes[v];
+            long long last = -1, first = -1;
+            const int n = (int)std::lround(seconds / 0.005);
+            for (int i = 0; i < n; ++i) {
+                R.run(0.005);
+                const long long tick = ((long long)std::floor(R.shown.pos16 + 0.25) % cyc + cyc) % cyc;
+                if (first < 0) first = tick;
+                if (tick != last) { ++passed[(size_t)tick]; last = tick; }
+                for (int v = 0; v < kVoices; ++v) {
+                    if (R.shown.strikes[v] != was[v] && tick != first) struck[(size_t)(v * cyc + tick)] += (int)(R.shown.strikes[v] - was[v]);
+                    was[v] = R.shown.strikes[v];
+                }
+            }
+            int wrong = 0, lit = 0;
+            for (int v = 0; v < kVoices; ++v)
+                for (long long t = 0; t < cyc; ++t) {
+                    if (t == first || t == last || passed[(size_t)t] == 0) continue;      // (the ticks the watching began and ended in)
+                    const std::pair<int, int> b = R.host.bar(v, t / 16);
+                    const int want = (((b.first | b.second) >> (t % 16)) & 1) * passed[(size_t)t];
+                    lit += want;
+                    if (struck[(size_t)(v * cyc + t)] != want) { if (!quiet && wrong < 3) std::printf("  (%s: %s at sixteenth %lld of the cycle: lit %d, struck %d)\n", what, voiceDef(v).name, t, want, struck[(size_t)(v * cyc + t)]); ++wrong; }
+                }
+            check(wrong == 0 && lit > 0, "%s: the lights and the strikes differ at %d places (%d strikes lit)", what, wrong, lit);
+        };
+        agree(11.0, "as it starts");
+        const Control* energy = R.ctl("ENERGY");
+        R.toHost(R.mod[1].moved(energy->element, 38)); agree(11.0, "ENERGY at 30%");
+        R.toHost(R.mod[1].moved(energy->element, 58)); agree(11.0, "ENERGY at 46%");
+        R.toHost(R.mod[1].moved(energy->element, 122)); agree(11.0, "ENERGY at 96%, the rung of ghosts");
+        R.toHost(R.mod[1].moved(energy->element, 83));
+        rung(R, "GROUND WHEN", 2); rung(R, "KNOCK WHEN", 5); rung(R, "SNAP WHEN", 11); rung(R, "DUST WHEN", 12);
+        rung(R, "DEEP WHEN", 1); rung(R, "BED WHEN", 3); rung(R, "LINE WHEN", 9); rung(R, "HAZE WHEN", 0);
+        agree(11.0, "every voice somewhere else on the ladder");
+        R.toHost(R.mod[1].moved(energy->element, 100)); agree(11.0, "the same at ENERGY 79%");
+        rung(R, "CYCLE", 0); agree(6.0, "a cycle of one bar");
+        rung(R, "CYCLE", 1); agree(8.0, "a cycle of two bars");
+        R.toHost(R.mod[4].moved(R.ctl("FEEL")->element, 76)); agree(8.0, "with swing");
+        press(R, "KNOCK PRESENCE"); agree(6.0, "with KNOCK muted");
+        check(R.mostAtOnce <= 3, "the host sent %d frames in one service", R.mostAtOnce);
     }
     if (count) *count = checks;
     return fails;

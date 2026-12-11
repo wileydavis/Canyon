@@ -9,7 +9,11 @@ nothing to remember about pages, cables or knob positions:
   changes nothing;
 - every fader and pot is read where it stands the moment Canyon starts, with
   no touch: the instrument is where your hands left it;
-- the modules take their lights from Canyon.
+- the modules take their lights from Canyon, and step the ones that keep time
+  themselves, so the pass lands when the step is heard.
+
+**These are profile revision 2 (Canyon v0.4).** A module still on revision 1
+is refused and blinks red: load all six again, once.
 
 They are built on SF-000's Grid frame with an identity of Canyon's own, so the
 two instruments can each have a page of the same Grid. On Canyon's page SF-000
@@ -38,8 +42,8 @@ helper file inside it).
    the files into the Editor the way you bring SF-000's in.
 3. Start Canyon (`./canyon --screen`) and step to that page.
 
-Every module breathes dimly in its own colour while Canyon is not running, and
-lights up as it is let in. Canyon prints one line when the six are in.
+Every module breathes dim red while Canyon is not running, and lights up as it
+is let in. Canyon prints one line when the six are in.
 
 If two profiles are on each other's modules (there are three EF44 and two
 EN16, and they look alike) Canyon says which, going by where the modules
@@ -52,27 +56,62 @@ that will play.
 
 ## The lights
 
-Each module glows its side of the instrument: the struck voices warm (left
-EF44, left EN16), the sung voices cool (right EF44, right EN16), the middle
-pale. Two colours mean one thing each, everywhere: **red is record, blue is a
-fader or pot waiting to be brought back.**
+Four colours, each meaning one thing everywhere:
+
+- **red** is how things stand: a light is as bright as its setting;
+- **amber** is what is chosen, or what will strike;
+- **green** is a strike landing now, and nothing else;
+- **blue** is something waiting on your hand.
+
+Record is red that blinks.
+
+**Each EN16 is one bar of sixteen steps**, a row to a beat, read left to right
+and top to bottom, for the voice you last touched on that side (GROUND on the
+left and DEEP on the right to begin with). Its lights no longer show the
+knobs' settings.
+
+| On an EN16 | What it shows |
+|---|---|
+| dim red | a step where that voice rests |
+| amber | a step where it will strike, at WHEN and ENERGY as they are now |
+| faint amber | a step where it half strikes: ENERGY is fading it in or out, or it is one of the ghosts at the top of ENERGY |
+| a brighter red, moving | the pass: the step being heard |
+| green | the pass on a step that strikes: it is landing now (half as bright for a half strike) |
+
+A bar that differs from the one before (a voice on "2 bars" or "4 bars")
+changes exactly on its one: the module is given the next bar ahead of time.
 
 | Light | What it shows |
 |---|---|
-| any knob | as bright as its setting |
-| WHEN | dark when the voice has no place in the bar; drained to grey when it is muted |
-| PRESENCE | drained to grey when its voice is muted |
-| TAPE fader | what is under the head: dim where the strip is empty, a glow where there is sound, bright on an attack a strike would fall into. The reels have weight, so it reads the tape as the head coasts to where you put the fader. |
-| WHEN and TAPE of one voice | slow red pulse: that strip is in record. Steady red: tape is rolling. |
+| WHEN | red, as bright as its rung; **amber** for the voice its side's EN16 is showing; **green** for the length of each strike of that voice; dark when the voice has no place in the bar; **blue** when it is muted; blinking red when its strip is in record |
+| TAPE fader | what is under the head: dim red where the strip is empty, brighter where there is sound, **amber** on an attack a strike would fall into. The reels have weight, so it reads the tape as the head coasts to where you put the fader. Blinking red: that strip is in record. Steady red: tape is rolling. |
 | a fader or pot, blue, ramping up or down | it is not where Canyon has it: bring it that way until the light comes back |
-| PULSE | steady red while the session is being recorded |
-| STRIKE | breathes until time has started (and while a CHOKE is held, or another machine's clock has said Stop); then flashes on each beat, brighter on the bar, brightest on the one |
+| PULSE, ROOT, SHADE, CYCLE | as bright as their setting; PULSE blinks while the session is being recorded |
+| the middle EF44's four faders | the phrase: the cycle in quarters, the quarter being played a little brighter |
+| the PBF4's pots and faders | as bright as their setting |
+| STRIKE | breathes until time has started (and while a CHOKE is held, or another machine's clock has said Stop); then beats red on each beat, brightest on the one |
 | CHOKE | full while held |
 | BACK | brighter when there is something to drop; blue when BACK again would put it back |
-| KEEP | slow pulse while held, fast blink when it is ready to let go; brighter when the place under TRAIL already holds a world |
+| KEEP | slow pulse while held, amber and blinking fast when it is ready to let go; brighter when the place under TRAIL already holds a world |
 
-The colours are three numbers each at the top of `canyon.lua` (WARM, PALE,
-COOL). I have not seen them on your LEDs.
+**The pass is timed to what you hear.** Canyon tells each module the tempo,
+where the bar is and how long until the next sixteenth is *heard* (the sound
+card's buffers lie between a sample being made and being heard), and the
+module steps its own lights from there; it is told again once a beat, so its
+own timer never drifts far. If the pass still leads or lags the sound on your
+rig, trim it:
+
+    ./canyon --light-offset 12     # the lights 12 ms later; negative for earlier
+
+A lag is the likelier of the two: the message has a wire and a module to
+cross that Canyon cannot measure. How bright each kind of light is can be set
+without loading the profiles again:
+
+    ./canyon --look 5,45,70,16,110,48
+
+a step at rest, the pass, a step that strikes, a half strike, a strike
+landing (each 0 to 127), and how much green there is in amber. Those are also
+the starting values. I have not seen any of it on your LEDs.
 
 ## Two instruments, one set of faders
 
@@ -99,6 +138,15 @@ Everything is SysEx except the eight TAPE faders:
 exactly as they run on your rig: HELLO, WELCOME, OBSERVE (where the faders and
 pots stand), READY, then INPUT; a BEAT every half second, answered; a knob,
 pot or fader sends at most one INPUT every 40 ms.
+
+Since revision 2 Canyon also sends four short messages of its own for the
+lights that keep time: CLOCK (time is running or not, which sixteenth is next
+and how long until it is heard, a sixteenth's length, the swing), GRID (an
+EN16's bar: the steps that strike and half strike, for bars of even and of
+odd number), STEPS (the sixteenths a WHEN light or STRIKE flashes on) and LOOK
+(how bright). About ten of them a second in all while time runs, never more
+than two in one five-millisecond service, and a module's bar at most once in
+60 ms however fast ENERGY is swept.
 
 The TAPE faders are the exception because a take is drawn from the moment the
 fader crossed each of its 127 steps. One frame every 40 ms smears those
@@ -136,11 +184,19 @@ fader and pot where it stands; every one of the 112 controls reaching its own
 parameter and no other; pacing; a take made through the profile; lights;
 a page change with a held CHOKE and moved faders; Canyon stopping and starting
 under the modules; modules left unanswered; one profile on two modules; two
-profiles swapped; the cable in another module. It passes in firmware mode
-(compact names only) and with the human names.
+profiles swapped; the cable in another module. New with revision 2, with the
+stand-in keeping a record of every light set and when: the pass lit within
+3 ms of when each sixteenth is heard through a sound card 28 ms deep; each
+WHEN green exactly as often as its voice strikes; STRIKE beating on the beat;
+timers that fire up to 7 ms late never making the pass skip or repeat a step;
+a new pace and swing followed; a bar that differs from the one before changing
+on its one; a module that comes back from another page keeping time again;
+nothing left stepping when Canyon stops. It passes in firmware mode (compact
+names only) and with the human names.
 
 Not checked: anything on a module. In particular the two things Canyon's
 helper does that SF-000's does not: sending plain MIDI from a helper file
 (`gms`, the firmware's name for `midi_send` in Intech's documentation), and
-the colours. And on the Mac's side, the MIDI output to the Grid and SysEx
+the lights that keep time: how exact a module's timer is, how long a message
+takes to reach it, and how the colours and brightnesses look. And on the Mac's side, the MIDI output to the Grid and SysEx
 coming in, which this machine has no MIDI system to try.

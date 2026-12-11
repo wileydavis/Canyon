@@ -16,6 +16,7 @@
 #undef private
 #include "../engine/Reel.h"
 #include "../engine/Wav.h"
+#include "../app/Screen.h"
 #include "../app/Clock.h"
 #include "../app/Recorder.h"
 #include "../app/Samples.h"
@@ -319,6 +320,20 @@ int main() {
         for (size_t i = startAt + 2; i < all.size(); ++i) lo = std::min(lo, all[i].at - all[i - 1].at);
         CHECK(lo > 0.015, "ticks of the old time leaked into the new (two %.2f ms apart)", lo * 1000.0);
         CHECK(B.e.schedTick_ < 60 && std::fabs(apart()) < 0.0015, "the follower did not begin again with the leader (sixteenth %lld, %.2f ms apart)", B.e.schedTick_, apart() * 1000.0);
+    }
+
+    // ---- the screen: a WHEN rung longer than the cycle says so ----
+    {
+        std::printf("the screen's note under WHEN when CYCLE is shorter than the rung\n");
+        Shown s;
+        const int id = voiceParamId(GROUND, VP_WHEN);
+        s.ceiling = 5.0f;
+        auto note = [&](int rungAt, int cycleTicks) { s.value[id] = (float)rungAt / (float)(kWhenCount - 1); s.cycleTicks = cycleTicks; screen::Described d; screen::describe(s, d); return d.u[id]; };
+        CHECK(note(2, 16) == "Cycle: 1 bar", "'4 bars' in a cycle of one bar does not say the cycle holds it ('%s')", note(2, 16).c_str());
+        CHECK(note(2, 32) == "Cycle: 2 bars" && note(3, 32).empty(), "'4 bars' and '2 bars' in a cycle of two bars are not told apart ('%s', '%s')", note(2, 32).c_str(), note(3, 32).c_str());
+        CHECK(note(2, 128).empty() && note(1, 16).empty() && note(8, 16).empty(), "a rung the cycle has room for, 'cycle' itself or the beat is given a note");
+        s.ceiling = 2.0f;
+        CHECK(note(8, 128) == "Energy: 2 bars", "ENERGY's own note is gone ('%s')", note(8, 128).c_str());
     }
 
     std::error_code ec;

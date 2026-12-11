@@ -113,6 +113,15 @@ public:
     // times as far for each (SF-000's law, so the same knobs feel the same in both instruments).
     float knobCounts = 80.0f;
 
+    // The lights that keep time. A module steps its own lights; it only needs to be told where the bar is and when
+    // the next sixteenth will be HEARD (not made: the sound card's buffers lie between the two). Whoever calls
+    // service() works that out and hands it over: time was at `pos` sixteenths past the cycle's one at the moment
+    // `at` (on the clock `now` is read from), and a sixteenth lasts `period` seconds.
+    struct StepClock { bool run = false; double pos = 0.0, at = 0.0, period = 0.125; };
+    // How bright (0..127): a step at rest, the pass, a step that strikes, one that half strikes, a strike landing;
+    // then how much green there is in amber. Sent to each module as it comes in.
+    int look[6] = {kLook[0], kLook[1], kLook[2], kLook[3], kLook[4], kLook[5]};
+
     explicit Host(const std::vector<Control>& surface) {
         for (auto& m : turnId_) m.fill(-1);
         for (auto& m : pushId_) m.fill(-1);
@@ -182,9 +191,10 @@ public:
     // ---- the service (one thread, every few milliseconds) ---------------------------------------
     // Lets go of modules that have fallen silent, works out the lights, and hands over every frame waiting to be
     // sent, in order. shown is the engine's newest picture of itself (null until there is one).
-    void service(double now, const Shown* shown, std::vector<Bytes>& out) {
+    void service(double now, const Shown* shown, std::vector<Bytes>& out, const StepClock* clock = nullptr) {
         std::lock_guard<std::mutex> g(m_);
         if (shown != nullptr) { shown_ = *shown; haveShown_ = true; }
+        if (clock != nullptr) { clock_ = *clock; haveClock_ = true; }
         if (!stopping_) {
             std::string gone;
             int goneN = 0;
@@ -203,7 +213,9 @@ public:
             if (!joined_.empty() && now - joinedAt_ > 0.3) announce();
             if (haveShown_) {
                 lookAtTapes();
-                for (int q = 0, sent = 0; q < kRoles && sent < kFeedsPerService; ++q) {
+                // (the Grid takes only so many frames at once: the lights that keep time go first, the rest after)
+                const int feeds = keepTime(now) >= kTimeFramesPerService ? 1 : kFeedsPerService;
+                for (int q = 0, sent = 0; q < kRoles && sent < feeds; ++q) {
                     const int r = (feedTurn_ + q) % kRoles;
                     Lease& L = lease_[(size_t)r];
                     if (!L.held || !L.ready) continue;
@@ -227,6 +239,10 @@ public:
     // what the light of an element was last told to be: (state, level), or (-1, -1)
     std::pair<int, int> fed(int role, int element) { std::lock_guard<std::mutex> g(m_); const Ctl& c = lease_[(size_t)role].ctl[(size_t)element]; return {c.fedState, c.fedLevel}; }
     long dropped() { std::lock_guard<std::mutex> g(m_); return dropped_; }
+    // the voice each side's EN16 is showing (0: the struck side, 1: the sung side)
+    int selected(int side) { std::lock_guard<std::mutex> g(m_); return sel_[side & 1]; }
+    // the sixteenths of a bar of the cycle on which a voice strikes, and half strikes, as the lights are told
+    std::pair<int, int> bar(int voice, int barOfCycle) { std::lock_guard<std::mutex> g(m_); const Bar b = barOf(voice, barOfCycle); return {b.strike, b.half}; }
 
     // One line saying what a SysEx message is, for --monitor. Empty if it is neither instrument's.
     static std::string describe(const uint8_t* d, size_t size) {
@@ -258,6 +274,10 @@ public:
     static constexpr double kExpiry = kHostExpiryMs / 1000.0;   // a module silent this long has gone
     static constexpr double kFeedGap = 0.060;                   // at most one frame of lights to a module in this long
     static constexpr int kFeedsPerService = 2;                  // and to at most this many modules in one service
+    // The lights that keep time. A module is told of a sixteenth at least kClockLead before it is heard; of a bar
+    // that has changed at most once in kShapeGap; and all of it again now and then, in case a frame was lost.
+    static constexpr double kClockLead = 0.030, kShapeGap = 0.060, kShapeAgain = 4.0, kLookAgain = 15.0;
+    static constexpr int kTimeFramesPerService = 2;
 
 private:
     struct Ctl {
@@ -266,6 +286,15 @@ private:
         bool down = false;          // a press passed on and not yet let go
         double lastTurn = -1.0e9;   // an encoder: when it last turned
         int fedState = -1, fedLevel = -1;   // what its light was last told
+        int anchor = -1;            // a fader: where it was when it last counted as touched (see move)
+    };
+    // Which sixteenths of a bar a module's time-keeping lights act on. An EN16 has one, its bar: the steps that
+    // strike and those that half strike. A side EF44 has its four WHEN knobs, and the PBF4 has STRIKE: the steps
+    // they flash on.
+    struct Shape {
+        int a[4] = {-1, -1, -1, -1}, b[4] = {-1, -1, -1, -1};
+        bool told() const { return a[0] >= 0; }
+        bool operator==(const Shape& o) const { for (int i = 0; i < 4; ++i) if (a[i] != o.a[i] || b[i] != o.b[i]) return false; return true; }
     };
     struct Lease {
         bool held = false, ready = false, feedAll = false;
@@ -276,6 +305,13 @@ private:
         long long instance = 0;
         double heard = 0.0, fedAt = -1.0;
         std::array<Ctl, 16> ctl{};
+        // the lights that keep time: what this module was last told, and when
+        bool clockSent = false, clockRun = false;
+        double clockAt = -1.0e9, cWhen = 0.0, cPer = 0.0, cSwing = 0.0;
+        long long cN = 0;
+        int cCyc = 0;
+        double lookAt = -1.0e9, shapeAt = -1.0e9;
+        Shape shape[2];                 // by the bar's parity
     };
     struct Heard { long long instance = -1; int place[2] = {-1, -1}; double at[2] = {-1.0e9, -1.0e9}; };   // where a profile has said HELLO from
     struct TapeView { const TapeData* t = nullptr; std::array<uint8_t, 128> env{}; std::vector<float> onsets; };
@@ -434,6 +470,11 @@ private:
         if (haveShown_ && shown_.seen[id] != 0) return (int)std::lround(clampf(shown_.value[id], 0.0f, 1.0f) * 127.0f);
         return wrote_[(size_t)id];
     }
+    void touched(int id) {
+        if (id < 0 || id >= kVoices * VP_COUNT) return;
+        const int v = id / VP_COUNT;
+        sel_[v < 4 ? 0 : 1] = v;
+    }
     void write(int id, int v, double now) {
         wrote_[(size_t)id] = v;
         wroteAt_[(size_t)id] = now;
@@ -462,6 +503,9 @@ private:
         if (id < 0) return;
         const int was = c.phys;
         c.phys = v;
+        // (a fader at rest between two steps says so now and then: that is not a hand, and chooses nothing)
+        if (c.anchor < 0) c.anchor = was >= 0 ? was : v;
+        if (std::abs(v - c.anchor) >= 2) { c.anchor = v; touched(id); }
         // a strip in record takes its fader from wherever it is: the fader is the transport now
         if (!c.caught && isTape(id) && haveShown_ && shown_.armed == id / VP_COUNT) c.caught = true;
         if (!c.caught) {
@@ -504,6 +548,7 @@ private:
             const int delta = v < 64 ? v : v - 128;
             const int id = turnId_[(size_t)r][(size_t)e];
             if (delta == 0 || id < 0) return;
+            touched(id);
             ControlEvent ev;
             ev.type = ControlEvent::EncTicks; ev.id = (int16_t)id; ev.time = now;
             if (Engine::paramIsStepped(id)) {
@@ -530,6 +575,7 @@ private:
     void press(int r, int e, bool down, double now) {
         ControlEvent ev;
         ev.down = down ? 1 : 0; ev.time = now;
+        if (down) touched(pushId_[(size_t)r][(size_t)e]);
         if (pushId_[(size_t)r][(size_t)e] >= 0) { ev.type = ControlEvent::EncPush; ev.id = (int16_t)pushId_[(size_t)r][(size_t)e]; emit(ev); }
         else if (btnId_[(size_t)r][(size_t)e] >= 0) { ev.type = ControlEvent::Btn; ev.id = (int16_t)btnId_[(size_t)r][(size_t)e]; emit(ev); }
     }
@@ -664,6 +710,165 @@ private:
         return 6 + (int)std::lround(24.0 * (double)w.env[(size_t)b] / 255.0);
     }
 
+    // ---- the lights that keep time ---------------------------------------------------------------
+    int whenOf(int v) const { return Engine::steppedIndexOf(voiceParamId(v, VP_WHEN), shown_.value[voiceParamId(v, VP_WHEN)]); }
+    // How hard a voice strikes on a sixteenth of the cycle (0: it does not), by the scheduler's own rule
+    // (Engine::scheduleTick): WHEN under ENERGY's ceiling, offbeat voices sharing a tick they were folded onto,
+    // the rung of ghosts at the top of ENERGY; never a muted voice, nor a strip in record. What the lights say
+    // will strike is held against what the engine does strike in tools/tests.cpp.
+    float strikeGain(int v, long long k) const {
+        const Shown& s = shown_;
+        if (s.muted[v] || s.armed == v) return 0.0f;
+        const int cyc = std::max(16, s.cycleTicks);
+        const WhenPos& w = whenPos(whenOf(v));
+        if (w.level < 0) return 0.0f;
+        float g = hitGain(w.level, w.off, k, s.ceiling, cyc);
+        if (w.off && (float)w.level > s.ceiling) {
+            int folded = 0;
+            for (int u = 0; u < kVoices; ++u) {
+                const WhenPos& x = whenPos(whenOf(u));
+                if (x.level >= 0 && x.off && !s.muted[u] && (float)x.level > s.ceiling && hitGain(x.level, true, k, s.ceiling, cyc) > 0.02f) ++folded;
+            }
+            if (folded > 1) g *= 1.0f / std::sqrt((float)folded);
+        }
+        const float extra = clampf(s.ceiling - 7.0f, 0.0f, 1.0f);
+        if (g <= 0.02f && extra > 0.0f && w.level < 7 && hitGain(w.level + 1, w.off, k, 8.0f, cyc) > 0.02f) g = 0.42f * extra;
+        return g > 0.02f ? g : 0.0f;
+    }
+    struct Bar { int strike = 0, half = 0; };
+    Bar barOf(int v, long long barOfCycle) const {
+        Bar b;
+        const int cyc = std::max(16, shown_.cycleTicks);
+        for (int i = 0; i < 16; ++i) {
+            const float g = strikeGain(v, (barOfCycle * 16 + i) % cyc);
+            if (g >= 0.5f) b.strike |= 1 << i;
+            else if (g > 0.0f) b.half |= 1 << i;
+        }
+        return b;
+    }
+    void sendTo(int r, int op, const std::vector<int>& payload) {
+        Lease& L = lease_[(size_t)r];
+        Frame f;
+        f.op = op; f.role = r; f.session = L.session;
+        L.hseq = (L.hseq + 1) & 16383;
+        f.seq = L.hseq;
+        for (int v : payload) if (f.length < kMaxPayload) f.payload[(size_t)f.length++] = (uint8_t)(v & 127);
+        push(f);
+    }
+    static void sevens(std::vector<int>& p, int v, int n) { for (int i = 0; i < n; ++i) p.push_back((v >> (7 * i)) & 127); }
+    static long long wrap(long long v, long long m) { return ((v % m) + m) % m; }
+    Shape shapeOf(int r, long long barOfCycle) const {
+        Shape w;
+        for (int i = 0; i < 4; ++i) w.a[i] = w.b[i] = 0;
+        const int mod = (int)kRoleTable[r].module;
+        if (mod == modEN16) { const Bar x = barOf(sel_[r == 3 ? 0 : 1], barOfCycle); w.a[0] = x.strike; w.b[0] = x.half; }
+        else if (mod == modEF44) for (int i = 0; i < 4; ++i) { const Bar x = barOf((r == 0 ? 0 : 4) + i, barOfCycle); w.a[i] = x.strike | x.half; }
+        else w.a[0] = 0x1111;                                    // STRIKE: every beat
+        return w;
+    }
+
+    // Tell each module what it needs to step its own lights: where the bar is and when the next sixteenth is
+    // heard, how bright, and which sixteenths strike. A module is told where the bar is again once a beat, so its
+    // own timer never drifts far; at once when time starts, stops, is struck anew or changes pace. Returns how
+    // many frames it sent (never more than kTimeFramesPerService: what is left over goes at the next service).
+    int keepTime(double now) {
+        const Shown& s = shown_;
+        const int cyc = std::max(16, s.cycleTicks), bars = cyc / 16;
+        const bool run = haveClock_ && clock_.run && s.started && s.follow != 2 && clock_.period > 0.01;
+        const double per = run ? clock_.period : 0.125;
+        const float feel = s.value[globalParamId(GP_FEEL)];
+        const double swing = (double)clampf(feel / 0.6f, 0.0f, 1.0f) * 0.34 * per;    // the offbeat sixteenths come this much later
+        long long n = 0;            // the next sixteenth of the cycle
+        long long cur = 0;          // the one sounding now (stopped: the one time would begin with)
+        double when = 0.0;          // when the next is heard (without the swing)
+        double since = 0.0;         // how long ago the one sounding now began
+        // A module is only told of the sixteenth it is already waiting for, and only while there is time for the
+        // telling to arrive: told any later it would be given the one after.
+        bool window = false, before = false;
+        if (run) {
+            const double x = clock_.pos + (now - clock_.at) / per;      // where time is now, in sixteenths past the one
+            const double fl = std::floor(x), known = std::floor(clock_.pos);
+            when = clock_.at + (fl + 1.0 - clock_.pos) * per;
+            since = (x - fl) * per;
+            window = when - now >= kClockLead;
+            n = wrap((long long)fl + 1, cyc);
+            // (the engine's picture is of a moment not yet heard, so `now` can lie before it: nothing is said of
+            // sixteenths before that picture's own, which, if time has just begun, never were)
+            before = fl >= known && since < 0.12;
+            cur = wrap((long long)std::max(fl, known), cyc);
+        }
+        const long long bar = cur / 16;
+        const int par = bars > 1 ? (int)(bar & 1) : 0;
+        const bool crossing = run && bars > 1 && cur % 16 == 0;     // a module may not be over the bar line yet
+        const int nstep = (int)(n % 16), npar = bars > 1 ? (int)((n / 16) & 1) : 0;
+        int sent = 0;
+        const int turn = timeTurn_;
+        timeTurn_ = (timeTurn_ + 1) % kRoles;
+
+        // where the bar is
+        for (int q = 0; q < kRoles && sent < kTimeFramesPerService; ++q) {
+            const int r = (turn + q) % kRoles;
+            Lease& L = lease_[(size_t)r];
+            if (!L.held || !L.ready || r == 1) continue;        // (the middle EF44 keeps no time of its own)
+            bool tell = !L.clockSent || L.clockRun != run, anew = tell;
+            if (run && !tell) {
+                // is the module, by what it was last told, about to step where and when it should?
+                const double k = std::round((when - L.cWhen) / L.cPer);
+                const long long expect = wrap(L.cN + (long long)k, L.cCyc);
+                const double off = L.cWhen + k * L.cPer - when;
+                if (L.cCyc != cyc || expect != n) tell = anew = true;                    // time was struck anew
+                else if (std::fabs(off) > 0.004 || std::fabs(L.cPer - per) > 0.002 * per || std::fabs(L.cSwing - swing) > 0.001)
+                    tell = now - L.clockAt >= 0.05;                                      // a new pace
+                else if (now - L.clockAt >= 4.0 * per) tell = true;                      // once a beat
+            }
+            if (!tell || (run && !window)) continue;
+            L.clockSent = true; L.clockRun = run; L.clockAt = now;
+            L.cWhen = when; L.cPer = per; L.cSwing = swing; L.cN = n; L.cCyc = cyc;
+            const double heard = when + ((nstep & 1) ? swing : 0.0);
+            // (4: time has just begun, or begun again, and the sixteenth before this one is sounding: show it at once)
+            std::vector<int> p = {(run ? 1 : 0) | (npar << 1) | (run && anew && before ? 4 : 0), nstep};
+            sevens(p, run ? std::clamp((int)std::lround((heard - now) * 1000.0), 1, 16383) : 0, 2);
+            sevens(p, std::clamp((int)std::lround(per * 64000.0), 1, (1 << 21) - 1), 3);
+            sevens(p, std::clamp((int)std::lround(swing * 64000.0), 0, (1 << 21) - 1), 3);
+            sendTo(r, opClock, p);
+            ++sent;
+        }
+        // how bright
+        for (int q = 0; q < kRoles && sent < kTimeFramesPerService; ++q) {
+            const int r = (turn + q) % kRoles;
+            Lease& L = lease_[(size_t)r];
+            if (!L.held || !L.ready || now - L.lookAt <= kLookAgain) continue;
+            L.lookAt = now;
+            sendTo(r, opLook, {look[0], look[1], look[2], look[3], look[4], look[5]});
+            ++sent;
+        }
+        // which sixteenths: the bar sounding now, and the next one, so a module has that before the bar line
+        for (int q = 0; q < kRoles && sent < kTimeFramesPerService; ++q) {
+            const int r = (turn + q) % kRoles;
+            Lease& L = lease_[(size_t)r];
+            if (!L.held || !L.ready || r == 1 || now - L.shapeAt < kShapeGap) continue;
+            Shape w[2];
+            w[par] = shapeOf(r, bar);
+            // (in the first sixteenth of a bar a module may still be showing the bar before: that one is left be)
+            w[1 - par] = crossing && L.shape[1 - par].told() ? L.shape[1 - par] : shapeOf(r, (bar + 1) % bars);
+            if (w[0] == L.shape[0] && w[1] == L.shape[1] && now - L.shapeAt <= kShapeAgain) continue;
+            L.shape[0] = w[0]; L.shape[1] = w[1]; L.shapeAt = now;
+            std::vector<int> p;
+            if ((int)kRoleTable[r].module == modEN16) {
+                for (int z = 0; z < 2; ++z) { sevens(p, w[z].a[0], 3); sevens(p, w[z].b[0], 3); }
+                sendTo(r, opGrid, p);
+            } else {
+                const bool side = (int)kRoleTable[r].module == modEF44;
+                const int count = side ? 4 : 1, first = side ? 0 : 8;       // the WHEN knobs; STRIKE
+                p.push_back(count);
+                for (int i = 0; i < count; ++i) { p.push_back(first + i); sevens(p, w[0].a[i], 3); sevens(p, w[1].a[i], 3); }
+                sendTo(r, opSteps, p);
+            }
+            ++sent;
+        }
+        return sent;
+    }
+
     // What the light of an element should be now: (state, level).
     std::pair<int, int> want(int r, int e, double now) const {
         typedef std::pair<int, int> P;
@@ -679,7 +884,14 @@ private:
             if (!c.caught && c.phys >= 0) return P(c.phys < target(id, now) ? stPickupUp : stPickupDown, 0);
             if (isTape(id)) {
                 if (s.pickupAt[v] >= 0.0f) return P(stripPos(s.value[id]) < s.pickupAt[v] ? stPickupUp : stPickupDown, 0);
-                return P(stLevel, underHead(v));
+                const int u = underHead(v);
+                return P(u >= 44 ? stSelected : stLevel, u);        // amber: a strike would fall into an attack here
+            }
+            if (r == 1) {
+                // the middle EF44's four faders are the phrase: the cycle in quarters, the pass moving through it
+                if (!s.started || s.follow == 2) return P(stLevel, look[0]);
+                const int quarter = std::min(3, (int)(4.0 * s.pos16 / (double)std::max(16, s.cycleTicks)));
+                return P(stLevel, e - 4 == quarter ? look[1] : look[0]);
             }
             return P(stLevel, level(s.value[id]));
         }
@@ -687,9 +899,7 @@ private:
             switch (btnId_[(size_t)r][(size_t)e]) {
                 case BTN_STRIKE: {
                     if (!s.started || s.choke || s.follow == 2) return P(stWait, 0);   // waiting for the strike (or the other machine's Start) that starts time
-                    if (std::fmod(s.pos16, 4.0) >= 1.0) return P(stLevel, 5);
-                    if (s.pos16 < 1.0) return P(stFull, 0);                 // the one of the cycle
-                    return P(stLevel, std::fmod(s.pos16, 16.0) < 1.0 ? 80 : 36);   // a bar line; a beat
+                    return P(stLevel, 5);                                   // (the module flashes it on each beat itself)
                 }
                 case BTN_CHOKE: return s.choke ? P(stFull, 0) : P(stLevel, 5);
                 case BTN_BACK: return s.undo ? P(stUndo, 0) : P(stLevel, s.backKnobs + s.backTapes > 0 ? 30 : 5);
@@ -705,19 +915,20 @@ private:
             const int v = id / VP_COUNT, p = id % VP_COUNT;
             if (p == VP_WHEN) {
                 if (s.armed == v) return P(s.rolling ? stTaking : stArmed, 0);
-                if (s.muted[v]) return P(stMuted, 0);
+                if (s.muted[v]) return P(stMuted, 0);                    // blue: waiting to be let back in
                 const int at = Engine::steppedIndexOf(id, s.value[id]);
-                return at == 0 ? P(stOff, 0) : P(stLevel, 4 + (int)std::lround(40.0 * at / (kWhenCount - 1)));   // dark: this voice has no place in the bar
+                if (at == 0) return P(stOff, 0);                         // dark: this voice has no place in the bar
+                return P(sel_[v < 4 ? 0 : 1] == v ? stSelected : stLevel, 4 + (int)std::lround(40.0 * at / (kWhenCount - 1)));   // amber: the voice its side's EN16 is showing
             }
-            if (p == VP_PRESENCE && s.muted[v]) return P(stMuted, 0);
         }
-        if (id == globalParamId(GP_PULSE) && s.sessionRec) return P(stTaking, 0);     // the session is being recorded: red, as record always is
+        if (id == globalParamId(GP_PULSE) && s.sessionRec) return P(stArmed, 0);      // the session is being recorded: blinking, as record does
         return P(stLevel, level(s.value[id]));
     }
 
     // Tell a module every light that has changed (or every light). True if anything was sent.
     bool feed(int r, bool all, double now) {
         Lease& L = lease_[(size_t)r];
+        if ((int)kRoleTable[r].module == modEN16) return false;       // an EN16 is a bar of sixteen steps: it lights itself (keepTime)
         bool sentAny = false;
         Frame f;
         f.op = opFeedback; f.role = r; f.session = L.session;
@@ -756,9 +967,11 @@ private:
     std::array<double, kNumParams> wroteAt_{};
     std::vector<Bytes> pending_;
     Shown shown_;
-    bool haveShown_ = false;
+    bool haveShown_ = false, haveClock_ = false;
+    StepClock clock_;
+    int sel_[2] = {GROUND, DEEP};
     std::array<TapeView, kVoices> view_{};
-    int feedTurn_ = 0;
+    int feedTurn_ = 0, timeTurn_ = 0;
     std::vector<int> joined_;
     double joinedAt_ = 0.0;
     std::array<bool, kRoles> mismatchSaid_{}, hashSaid_{}, framesSaid_{}, twiceSaid_{};

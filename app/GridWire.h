@@ -3,27 +3,27 @@
 #include <cstdint>
 
 namespace canyon::gridwire {
-constexpr int kProtocol = 1, kProfileRevision = 1, kVersion = 1;
+constexpr int kProtocol = 1, kProfileRevision = 2, kVersion = 1;
 constexpr std::uint8_t kId[3] = {0x7D, 0x43, 0x59};
 constexpr std::uint8_t kSf000Id[3] = {0x7D, 0x53, 0x47};   // SF-000's: known only so Canyon can say which page the Grid is on
 constexpr int kMaxPayload = 100, kMaxFrame = 115, kSeqWindow = 8192;
 constexpr int kTickMs = 500, kHostExpiryMs = 4000;
 constexpr int kAllRoles = 127;
-enum Op : std::uint8_t { opHello = 1, opObserve = 2, opReady = 3, opInput = 4, opBeat = 5, opWelcome = 65, opReject = 66, opFeedback = 67, opAck = 68, opResync = 69 };
+enum Op : std::uint8_t { opHello = 1, opObserve = 2, opReady = 3, opInput = 4, opBeat = 5, opWelcome = 65, opReject = 66, opFeedback = 67, opAck = 68, opResync = 69, opClock = 70, opSteps = 71, opGrid = 72, opLook = 73 };
 enum Reject : std::uint8_t { rjRoleTaken = 1, rjProfileMismatch = 2, rjProtocolVersion = 3, rjUnknownRole = 4 };
 enum Module : std::uint8_t { modEF44 = 0, modEN16 = 1, modPBF4 = 2 };
-enum State : std::uint8_t { stOff = 0, stLevel = 1, stWait = 2, stFull = 3, stPickupUp = 4, stPickupDown = 5, stMuted = 6, stUndo = 7, stArmed = 8, stTaking = 9, stReady = 10, stFault = 13, stNoHost = 15 };
+enum State : std::uint8_t { stOff = 0, stLevel = 1, stWait = 2, stFull = 3, stPickupUp = 4, stPickupDown = 5, stMuted = 6, stUndo = 7, stArmed = 8, stTaking = 9, stReady = 10, stSelected = 11, stFault = 13, stNoHost = 15 };
 
 // The six modules, by role number: where each sits (row, column from the top left) and its helper's hash.
 struct Role { const char* name; Module module; int row, col; std::uint32_t hash; };
 constexpr int kRoles = 6;
 constexpr Role kRoleTable[kRoles] = {
-    {"left EF44", modEF44, 0, 0, 0x16725EAu},
-    {"middle EF44", modEF44, 0, 1, 0x8840187u},
-    {"right EF44", modEF44, 0, 2, 0x52EAE79u},
-    {"left EN16", modEN16, 1, 0, 0xA78CD1Eu},
-    {"PBF4", modPBF4, 1, 1, 0x31F824Fu},
-    {"right EN16", modEN16, 1, 2, 0xA822CBCu},
+    {"left EF44", modEF44, 0, 0, 0xFBBF42Bu},
+    {"middle EF44", modEF44, 0, 1, 0xD66E837u},
+    {"right EF44", modEF44, 0, 2, 0xC73354Cu},
+    {"left EN16", modEN16, 1, 0, 0x604515Au},
+    {"PBF4", modPBF4, 1, 1, 0x13B8677u},
+    {"right EN16", modEN16, 1, 2, 0x634A86Du},
 };
 
 // Elements by module: e encoder (with press), f fader, p pot, b button.
@@ -32,16 +32,24 @@ constexpr int kTurnCc = 20, kPressCc = 40, kMoveCc = 60, kPotCc = 20;
 // The eight TAPE faders arrive as plain controllers, a message a step.
 constexpr int kTapeChannel = 10, kTapeCc = 102, kHelloTapePlain = 4;
 
+// How bright the lights that keep time are (0..127): rest, the pass, strikes, half strikes, landing; amber's green.
+constexpr int kLook[6] = {5, 45, 70, 16, 110, 48};
+
 // Test frames, made by the reference codec (grid/cywire.py).
 struct Vector { const char* what; int op, role, session, seq; std::uint8_t payload[24]; int length; std::uint8_t frame[40]; int frameLength; };
 constexpr Vector kVectors[] = {
-    {"hello", 1, 3, 0, 1, {21, 26, 111, 58, 0, 1, 30, 26, 99, 83, 1, 2, 0, 64, 63}, 15, {240, 125, 67, 89, 1, 1, 3, 0, 0, 0, 1, 0, 15, 21, 26, 111, 58, 0, 1, 30, 26, 99, 83, 1, 2, 0, 64, 63, 94, 247}, 30},
-    {"hello, tapes plain", 1, 0, 0, 7, {127, 127, 127, 127, 127, 1, 106, 75, 28, 11, 0, 3, 4, 63, 65}, 15, {240, 125, 67, 89, 1, 1, 0, 0, 0, 0, 7, 0, 15, 127, 127, 127, 127, 127, 1, 106, 75, 28, 11, 0, 3, 4, 63, 65, 119, 247}, 30},
+    {"hello", 1, 3, 0, 1, {21, 26, 111, 58, 0, 2, 90, 34, 17, 48, 1, 2, 0, 64, 63}, 15, {240, 125, 67, 89, 1, 1, 3, 0, 0, 0, 1, 0, 15, 21, 26, 111, 58, 0, 2, 90, 34, 17, 48, 1, 2, 0, 64, 63, 46, 247}, 30},
+    {"hello, tapes plain", 1, 0, 0, 7, {127, 127, 127, 127, 127, 2, 43, 104, 111, 125, 0, 3, 4, 63, 65}, 15, {240, 125, 67, 89, 1, 1, 0, 0, 0, 0, 7, 0, 15, 127, 127, 127, 127, 127, 2, 43, 104, 111, 125, 0, 3, 4, 63, 65, 27, 247}, 30},
     {"welcome", 65, 3, 2097151, 1, {21, 26, 111, 58, 0}, 5, {240, 125, 67, 89, 1, 65, 3, 127, 127, 127, 1, 0, 5, 21, 26, 111, 58, 0, 32, 247}, 20},
     {"input turn back", 4, 0, 1000, 16383, {0, 20, 127}, 3, {240, 125, 67, 89, 1, 4, 0, 104, 7, 0, 127, 127, 3, 0, 20, 127, 8, 247}, 18},
     {"observe", 2, 4, 5, 2, {2, 4, 0, 7, 127}, 5, {240, 125, 67, 89, 1, 2, 4, 5, 0, 0, 2, 0, 5, 2, 4, 0, 7, 127, 31, 247}, 20},
     {"feedback", 67, 5, 77, 9, {2, 15, 8, 0, 3, 1, 100}, 7, {240, 125, 67, 89, 1, 67, 5, 77, 0, 0, 9, 0, 7, 2, 15, 8, 0, 3, 1, 100, 39, 247}, 22},
     {"ack", 68, 1, 99, 8191, {0}, 0, {240, 125, 67, 89, 1, 68, 1, 99, 0, 0, 127, 63, 0, 103, 247}, 15},
+    {"clock", 70, 3, 77, 10, {3, 12, 37, 0, 64, 62, 0, 80, 10, 0}, 10, {240, 125, 67, 89, 1, 70, 3, 77, 0, 0, 10, 0, 10, 3, 12, 37, 0, 64, 62, 0, 80, 10, 0, 55, 247}, 25},
+    {"clock, slow, struck anew", 70, 0, 77, 14, {5, 0, 60, 5, 0, 119, 2, 64, 127, 0}, 10, {240, 125, 67, 89, 1, 70, 0, 77, 0, 0, 14, 0, 10, 5, 0, 60, 5, 0, 119, 2, 64, 127, 0, 42, 247}, 25},
+    {"grid", 72, 5, 77, 11, {17, 34, 0, 68, 8, 1, 1, 2, 0, 0, 0, 2}, 12, {240, 125, 67, 89, 1, 72, 5, 77, 0, 0, 11, 0, 12, 17, 34, 0, 68, 8, 1, 1, 2, 0, 0, 0, 2, 55, 247}, 27},
+    {"steps", 71, 0, 77, 12, {2, 0, 17, 34, 0, 1, 0, 0, 3, 127, 127, 3, 127, 127, 3}, 15, {240, 125, 67, 89, 1, 71, 0, 77, 0, 0, 12, 0, 15, 2, 0, 17, 34, 0, 1, 0, 0, 3, 127, 127, 3, 127, 127, 3, 107, 247}, 30},
+    {"look", 73, 4, 77, 13, {5, 45, 70, 16, 110, 48}, 6, {240, 125, 67, 89, 1, 73, 4, 77, 0, 0, 13, 0, 6, 5, 45, 70, 16, 110, 48, 84, 247}, 21},
     {"resync", 69, 127, 0, 0, {0}, 0, {240, 125, 67, 89, 1, 69, 127, 0, 0, 0, 0, 0, 0, 69, 247}, 15},
 };
 } // namespace canyon::gridwire
