@@ -91,8 +91,7 @@ changes exactly on its one: the module is given the next bar ahead of time.
 | the PBF4's pots and faders | as bright as their setting |
 | STRIKE | breathes until time has started (and while a CHOKE is held, or another machine's clock has said Stop); then beats red on each beat, brightest on the one |
 | CHOKE | full while held |
-| BACK | brighter when there is something to drop; blue when BACK again would put it back |
-| KEEP | slow pulse while held, amber and blinking fast when it is ready to let go; brighter when the place under TRAIL already holds a world |
+| FALL and RISE | dim red at home; **amber** on the one that is the shorter way home once the chord has walked off (both, from the far side of the scale) |
 
 **The pass is timed to what you hear.** Canyon tells each module the tempo,
 where the bar is and how long until the next sixteenth is *heard* (the sound

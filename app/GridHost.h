@@ -902,8 +902,11 @@ private:
                     return P(stLevel, 5);                                   // (the module flashes it on each beat itself)
                 }
                 case BTN_CHOKE: return s.choke ? P(stFull, 0) : P(stLevel, 5);
-                case BTN_BACK: return s.undo ? P(stUndo, 0) : P(stLevel, s.backKnobs + s.backTapes > 0 ? 30 : 5);
+                // FALL and RISE: amber on the one that is the shorter way home (both, from the far side of the scale)
+                case BTN_BACK: if (!s.worlds) return (s.homeward == -1 || s.homeward == 2) ? P(stSelected, 40) : P(stLevel, 5);
+                    return s.undo ? P(stUndo, 0) : P(stLevel, s.backKnobs + s.backTapes > 0 ? 30 : 5);
                 case BTN_KEEP:
+                    if (!s.worlds) return (s.homeward == 1 || s.homeward == 2) ? P(stSelected, 40) : P(stLevel, 5);
                     if (s.keepHeld) return P(s.keepReady ? stReady : stWait, 0);
                     return P(stLevel, s.placeUsed[std::min(std::max((int)s.keepPlace, 0), kPlaces - 1)] ? 30 : 5);
                 default: return P(stOff, 0);

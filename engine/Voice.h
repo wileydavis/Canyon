@@ -134,6 +134,7 @@ struct VoiceTune {
     float beatHz = 0.0f;          // tension: partner tones lean apart by this much
     float slotRelax = 0.0f;       // 0..1: the lows are silent, this voice may reach down
     bool choked = false;          // CHOKE lays a hand on every body
+    float body = 1.0f;            // how much of the body is heard: 1 all of it; 0 none, the tape and its echo alone (the bottom of RING)
 };
 
 class VoiceDsp {
@@ -148,6 +149,10 @@ public:
         tapW_ = 0;
         dryHp_.setHP(def_->dryHP, 0.707, fs);
         dryGain_ = dbToLin(def_->dryDb);
+        // How loud the tape is once its body is out (the bottom of RING), set so that a voice recorded onto the strip
+        // is about as loud without the body as with it. (Measured with a voice-like take; each voice's band differs.)
+        static const float rawDb[kVoices] = {-3.5f, -5.5f, 1.0f, -9.0f, 0.0f, 3.0f, 1.5f, 7.0f};
+        rawGain_ = dbToLin(rawDb[std::clamp(voice, 0, kVoices - 1)]);
         relax_ = -1.0f;
         setSlots(0.0f);
         const float ang = (def_->pan * 0.5f + 0.5f) * (float)(kPi * 0.5);
@@ -208,6 +213,7 @@ public:
 
     void tune(const VoiceTune& t) {
         const float t60 = t.choked ? std::min(t.t60, 0.06f) : t.t60;
+        bodyWant_ = t.body;
         const float w = def_->width;
         static const Chord bare = {2, {1.0f, 1.5f, 2.0f, 3.0f}, "bare fifths"};
         const Chord& ch = t.chord ? *t.chord : bare;
@@ -339,8 +345,13 @@ public:
             bl = br = comb_[0].tick(e, invMul_);
         }
         if (v_ == SNAP || v_ == BED) tapW_ = (tapW_ + 1) & 4095;
-        const float d = dryHp_.process(e + echoOnly) * dryGain_;
-        float l = bl + d, r = br + d;
+        // The raw tape beside the body. As the body is taken out (the bottom of RING) the tape comes up to stand in
+        // its place and is let through whole, without the thinning it has when it only rides beside a body.
+        bodyNow_ += 0.002f * (bodyWant_ - bodyNow_);
+        const float out = 1.0f - bodyNow_;
+        const float in = e + echoOnly, thin = dryHp_.process(in);
+        const float d = (thin + (in - thin) * out) * (dryGain_ + (rawGain_ - dryGain_) * out);
+        float l = bl * bodyNow_ + d, r = br * bodyNow_ + d;
         if (v_ == GROUND && !measuring_) {
             // the kick is driven after its body, lopsided, so it has a flat top and harmonics a small speaker can find
             const float m = 0.5f * (l + r);
@@ -385,6 +396,7 @@ private:
     int tapW_ = 0;
     Biquad dryHp_, slot_[4];
     float dryGain_ = 0.3f, panL_ = 1.0f, panR_ = 1.0f, relax_ = -1.0f;
+    float bodyWant_ = 1.0f, bodyNow_ = 1.0f, rawGain_ = 1.0f;     // the body's share; how loud the tape is with the body out
     float route_[4] = {1, 0, 0, 0}, routeCoef_ = 0.01f, lineTone_[4] = {1, 1, 1, 1};
     int active_ = 0, lineStep_ = 0;
     float oct_ = 0.0f, tone_ = 1.0f, f0_ = 100.0f, invMul_ = 1.0f, sweep_ = 1.0f;

@@ -13,6 +13,8 @@
 using namespace canyon;
 
 static int failures = 0, checks = 0;
+// The kept worlds along TRAIL (v0.1 to v0.4) are switched off in the instrument since v0.5; their tests switch them on.
+static bool gWorlds = false;
 #define CHECK(cond, ...) do { ++checks; if (!(cond)) { ++failures; std::printf("  FAIL: "); std::printf(__VA_ARGS__); std::printf("\n"); } } while (0)
 
 struct Rig {
@@ -22,7 +24,9 @@ struct Rig {
     std::function<float(double)> input = [](double) { return 0.0f; };
     Rig(bool reel = true, bool start = true, const std::string& dataDir = "") {
         e.setSynchronous(true);
+        e.setWorlds(gWorlds);
         e.prepare(fs, dataDir);
+        if (gWorlds) e.setAbs(globalParamId(GP_TRAIL), 0.0f, 0.0);      // (TRAIL began at the first place)
         if (reel) { std::vector<float> b; for (int v = 0; v < kVoices; ++v) { makeStarterTape(v, fs, b); e.setTapeFromAudio(v, b.data(), b.size(), fs, 120.0f); } }
         if (start) e.button(BTN_STRIKE, true);
     }
@@ -261,7 +265,8 @@ int main() {
         CHECK(!q.e.voices_[BED].pickup, "the fader is at the start of the take, so it should be attached");
     }
 
-    std::printf("8. KEEP needs a hold; TRAIL walks between kept worlds; BACK drops the wander and a second BACK restores it\n");
+    std::printf("8. (the kept worlds, switched on) KEEP needs a hold; TRAIL walks between kept worlds; BACK drops the wander and a second BACK restores it\n");
+    gWorlds = true;
     {
         Rig r;
         const int ret = voiceParamId(LINE, VP_RETURN), tr = globalParamId(GP_TRAIL);
@@ -293,6 +298,7 @@ int main() {
         CHECK(std::fabs(r.e.param(ret) - wandered) < 0.01f, "a second BACK did not restore it: %.3f", (double)r.e.param(ret));
     }
 
+    gWorlds = false;
     std::printf("9. STRIKE renames the nearest beat and never moves the grid; out of a CHOKE it restarts time\n");
     {
         Rig r;
@@ -356,7 +362,8 @@ int main() {
         }
     }
 
-    std::printf("12. the screen is told the truth about every control\n");
+    std::printf("12. the screen is told the truth about every control (the kept worlds switched on, for the three that were theirs)\n");
+    gWorlds = true;
     {
         Rig r;
         // the newest picture the engine has published
@@ -442,6 +449,7 @@ int main() {
         CHECK(wellFormed(lay) && lay.find("\"Ground\"") != std::string::npos && lay.find("\"Presence\"") != std::string::npos, "the page layout is malformed");
     }
 
+    gWorlds = false;
     std::printf("13. the Grid on Canyon's own profiles: the host against six imagined modules\n");
     {
         int n = 0;
@@ -670,7 +678,8 @@ int main() {
         }
     }
 
-    std::printf("17. what has not been kept is never lost to the trail or to a restart: a take rides along as a turned knob does\n");
+    std::printf("17. (the kept worlds, switched on) what has not been kept is never lost to the trail or to a restart: a take rides along as a turned knob does\n");
+    gWorlds = true;
     {
         const int ret = voiceParamId(LINE, VP_RETURN), tr = globalParamId(GP_TRAIL), tape = voiceParamId(LINE, VP_TAPE), when = voiceParamId(LINE, VP_WHEN);
         auto tapeOf = [](Rig& r, int v) { return r.e.voices_[v].nextTape ? r.e.voices_[v].nextTape : r.e.voices_[v].strip.tape(); };
@@ -816,6 +825,210 @@ int main() {
             }
             std::filesystem::remove_all(dir);
         }
+    }
+
+    gWorlds = false;
+
+    std::printf("18. harmony: seven scales along the pot, a chord that walks them, SHADE filling it in\n");
+    {
+        auto cents = [](double a, double b) { return 1200.0 * std::log2(a / b); };
+        // ---- the tables
+        for (int i = 0; i < kScaleCount; ++i) {
+            const Scale& sc = scaleAt(i);
+            CHECK(degreeStands(sc, 0), "%s: no chord stands on its own home", sc.name);
+            bool tuned = true;
+            for (int d = 0; d < 7; ++d) {
+                tuned = tuned && std::fabs(cents(sc.r[d], std::pow(2.0, sc.semi[d] / 12.0))) < 32.0;       // (a pure interval is within a third of a semitone of the tempered one)
+                if (d > 0) tuned = tuned && sc.r[d] > sc.r[d - 1];
+            }
+            CHECK(tuned && sc.r[0] == 1.0f && sc.r[4] == 1.5f, "%s: its degrees are not that scale, in order, on a pure fifth", sc.name);
+            if (i > 0) {
+                int differ = 0;
+                for (int d = 0; d < 7; ++d) differ += sc.semi[d] != scaleAt(i - 1).semi[d] ? 1 : 0;
+                CHECK(differ == 1, "%s is %d notes away from the scale beside it, not one", sc.name, differ);
+            }
+            // walking up from home comes round to home having stood on every degree a chord can stand on; down is up backwards
+            std::vector<int> up, down;
+            for (int d = walkFrom(sc, 0, 1); d != 0 && up.size() < 9; d = walkFrom(sc, d, 1)) up.push_back(d);
+            for (int d = walkFrom(sc, 0, -1); d != 0 && down.size() < 9; d = walkFrom(sc, d, -1)) down.push_back(d);
+            std::reverse(down.begin(), down.end());
+            CHECK((int)up.size() == standingCount(sc) - 1 && up == down && standingCount(sc) >= 4, "%s: the walk does not go round its %d chords", sc.name, standingCount(sc));
+            // every tone of every chord on every standing degree is the scale's own second, third, fourth ... above that
+            // degree, tuned pure against the chord's root (so within half a semitone of where the scale has it: the
+            // widest is a seventh partial, 7/4, standing in for the scale's minor seventh), and the chord is in order
+            static const int steps[kShadeCount][4] = {{0, 3, 4, 6}, {0, 1, 4, 6}, {0, 3, 4, 0}, {0, 1, 4, 0}, {0, 4, 0, 4}, {0, 2, 4, 0}, {0, 2, 4, 5}, {0, 2, 4, 6}, {0, 2, 4, 1}};
+            int strays = 0, disorder = 0, fifths = 0;
+            for (int d = 0; d < 7; ++d) {
+                if (!degreeStands(sc, d)) continue;
+                for (int sh = 0; sh < kShadeCount; ++sh) {
+                    const Chord c = chordOn(sc, d, sh);
+                    if (c.r[0] != 1.0f || (c.n >= 3 && c.r[2] != 1.5f) || (c.n == 2 && c.r[1] != 1.5f)) ++fifths;
+                    for (int k = 0; k < c.n; ++k) {
+                        if (k > 0 && !(c.r[k] > c.r[k - 1])) ++disorder;
+                        double x = cents((double)sc.r[d] * c.r[k], sc.r[(d + steps[sh][k]) % 7]);
+                        x -= 1200.0 * std::round(x / 1200.0);
+                        if (std::fabs(x) > 50.0) { if (strays < 2) std::printf("  (%s, degree %d, %s: tone %d is %.0f cents from the scale's)\n", sc.name, d + 1, c.name, k, x); ++strays; }
+                    }
+                }
+            }
+            CHECK(strays == 0, "%s: %d chord tones are not notes of the scale", sc.name, strays);
+            CHECK(disorder == 0 && fifths == 0, "%s: a chord is out of order, or not built on its root and fifth", sc.name);
+        }
+        CHECK(std::string(scaleAt(kScaleHome).name) == "Dorian" && kScaleCount == 7, "noon is not Dorian");
+        {
+            const Chord b = chordOn(scaleAt(2), 5, kShadeHome);
+            CHECK(b.n == 2 && b.r[1] == 1.5f && b.r[2] == 2.0f && b.r[3] == 3.0f, "home on SHADE is not bare fifths on every degree");
+            const Chord m7 = chordOn(scaleAt(2), 0, 7), dom = chordOn(scaleAt(4), 0, 7), maj7 = chordOn(scaleAt(5), 0, 7);
+            CHECK(std::fabs(m7.r[1] - 1.2f) < 1e-6f && std::fabs(m7.r[3] - 1.8f) < 1e-6f, "Aeolian's home seventh is not a pure minor seventh chord");
+            CHECK(std::fabs(dom.r[1] - 1.25f) < 1e-6f && std::fabs(dom.r[3] - 1.75f) < 1e-6f, "Mixolydian's home seventh is not 4:5:6:7");
+            CHECK(std::fabs(maj7.r[3] - 1.875f) < 1e-6f, "Ionian's home seventh is not a major seventh");
+            CHECK(std::string(degreeName(scaleAt(2), 5)) == "bVI" && std::string(degreeName(scaleAt(2), 3)) == "iv" && std::string(degreeName(scaleAt(6), 0)) == "I",
+                  "chords are not called by their place in the key (%s, %s)", degreeName(scaleAt(2), 5), degreeName(scaleAt(2), 3));
+        }
+        // ---- in the engine
+        Rig r;
+        const int scale = globalParamId(GP_SCALE), root = globalParamId(GP_ROOT), shade = globalParamId(GP_SHADE);
+        auto press = [&](int b) { r.e.button(b, true); r.run(0.05); r.e.button(b, false); r.run(0.05); };
+        r.run(0.2);
+        const float home = r.e.subHz();
+        CHECK(r.e.scale() == kScaleHome && r.e.degree() == 0 && std::fabs(home - 48.0f) < 0.01f, "it does not start at home in Dorian (scale %d, degree %d, %.2f Hz)", r.e.scale(), r.e.degree(), (double)home);
+        CHECK(r.e.chord().n == 2, "it does not start on bare fifths");
+        // RISE: up Dorian: i, ii, bIII, IV, v, (vi is diminished: walked past), bVII, home
+        std::vector<int> went;
+        std::vector<float> hz;
+        for (int k = 0; k < 6; ++k) { press(BTN_RISE); went.push_back(r.e.degree()); hz.push_back(r.e.subHz()); }
+        CHECK((went == std::vector<int>{1, 2, 3, 4, 6, 0}), "RISE does not walk up Dorian past its diminished chord and home again");
+        CHECK(std::fabs(hz[0] / home - 1.125f) < 1e-4f && std::fabs(hz[1] / home - 1.2f) < 1e-4f && std::fabs(hz[3] / home - 1.5f) < 1e-4f && std::fabs(hz[5] / home - 1.0f) < 1e-5f,
+              "the chord's root is not on the scale's own degrees (%.4f, %.4f, %.4f)", (double)(hz[0] / home), (double)(hz[1] / home), (double)(hz[3] / home));
+        press(BTN_FALL);
+        CHECK(r.e.degree() == 6, "FALL from home is not the chord below it (degree %d)", r.e.degree());
+        // both at once: home, whichever went down first
+        r.e.button(BTN_FALL, true); r.run(0.02); r.e.button(BTN_RISE, true); r.run(0.05);
+        CHECK(r.e.degree() == 0, "FALL and RISE together are not home (degree %d)", r.e.degree());
+        r.e.button(BTN_FALL, false); r.e.button(BTN_RISE, false); r.run(0.05);
+        CHECK(r.e.degree() == 0, "letting go of both moved the chord");
+        // nothing was kept, nothing dropped: the old jobs of these buttons are gone
+        r.e.button(BTN_RISE, true); r.run(0.8); r.e.button(BTN_RISE, false); r.run(0.05);
+        CHECK(!r.e.placeUsed(0) && !r.e.placeUsed(3) && r.e.degree() == 1, "holding RISE kept a world, or did not walk once");
+        press(BTN_FALL);
+        // ROOT is still the key: every chord moves with it
+        r.e.encoderTicks(root, 1.0f); r.run(0.1);
+        CHECK(std::fabs(r.e.subHz() / home - 1.5f) < 1e-4f, "ROOT up a fifth did not move the key a fifth");
+        press(BTN_RISE);
+        CHECK(std::fabs(r.e.subHz() / home - 1.5f * 1.125f) < 1e-4f, "the chord above home is not a tone above the new key");
+        press(BTN_FALL);
+        r.e.encoderTicks(root, -1.0f); r.run(0.1);
+        // the pot: seven places, Dorian at noon, and no fluttering at a line between two
+        const float at[7] = {0.0f, 0.17f, 0.33f, 0.5f, 0.67f, 0.83f, 1.0f};
+        bool places = true;
+        for (int i = 0; i < 7; ++i) { r.e.setAbs(scale, at[i], r.t); r.run(0.05); places = places && r.e.scale() == i; }
+        CHECK(places, "the pot's seven places are not the seven scales in order");
+        r.e.setAbs(scale, 0.5f, r.t); r.run(0.05);
+        int flips = 0, was = r.e.scale();
+        for (int k = 0; k < 40; ++k) {          // a pot resting on the line between Dorian and Mixolydian, trembling a step either way
+            r.e.setAbs(scale, (k & 1) ? 74.0f / 127.0f : 73.0f / 127.0f, r.t); r.run(0.01);
+            if (r.e.scale() != was) { ++flips; was = r.e.scale(); }
+        }
+        CHECK(flips <= 1, "a pot trembling on the line between two scales changed scale %d times", flips);
+        // a chord standing where the new scale has none goes to the one below
+        r.e.setAbs(scale, 0.5f, r.t); r.run(0.05);
+        while (r.e.degree() != 4) press(BTN_RISE);         // Dorian's v
+        r.e.setAbs(scale, 0.17f, r.t); r.run(0.05);         // Phrygian: its fifth degree is the diminished one
+        CHECK(r.e.scale() == 1 && r.e.degree() == 3, "a chord on a degree the new scale cannot stand on did not go to the one below (degree %d)", r.e.degree());
+        while (r.e.degree() != 0) press(BTN_FALL);
+        r.e.setAbs(scale, 0.5f, r.t); r.run(0.05);
+        // SHADE takes its third from the scale: a triad on Dorian's home is minor, on its bIII major
+        r.e.encoderTicks(shade, 1.0f); r.run(0.1);
+        CHECK(std::string(r.e.chord().name) == "triad" && std::fabs(r.e.chord().r[1] - 1.2f) < 1e-6f, "the triad on Dorian's home is not minor");
+        press(BTN_RISE); press(BTN_RISE);
+        CHECK(r.e.degree() == 2 && std::fabs(r.e.chord().r[1] - 1.25f) < 1e-6f, "the triad on Dorian's third degree is not major");
+        // the screen says all of it
+        {
+            Shown got, t2;
+            while (r.e.popShown(t2)) {}
+            r.run(0.06);
+            while (r.e.popShown(t2)) got = t2;
+            screen::Described d;
+            screen::describe(got, d);
+            CHECK(got.scale == kScaleHome && got.degree == 2 && got.homeward == -1 && got.worlds == 0, "the picture does not carry the scale, the chord and the way home (%d, %d, %d)", (int)got.scale, (int)got.degree, (int)got.homeward);
+            CHECK(d.t[scale] == "Dorian" && d.u[scale] == "chord bIII" && d.t[shade] == "triad", "the screen does not name the scale, the chord and its shape ('%s', '%s', '%s')", d.t[scale].c_str(), d.u[scale].c_str(), d.t[shade].c_str());
+            CHECK(d.t[shownButton(BTN_FALL)] == "to ii" && d.t[shownButton(BTN_RISE)] == "to IV" && (d.f[shownButton(BTN_FALL)] & screen::F_LIT) && !(d.f[shownButton(BTN_RISE)] & screen::F_LIT),
+                  "the screen does not say where FALL and RISE lead, or which is the way home ('%s', '%s')", d.t[shownButton(BTN_FALL)].c_str(), d.t[shownButton(BTN_RISE)].c_str());
+        }
+        // walking chords under a full band stays under the ceiling and finite
+        r.clear();
+        r.e.encoderTicks(shade, 2.0f);
+        for (int k = 0; k < 24; ++k) { press((k % 5) == 4 ? BTN_FALL : BTN_RISE); r.run(0.4); if (k == 12) r.e.setAbs(scale, 0.0f, r.t); }
+        CHECK(r.finite() && r.peak() <= 0.8913f + 1e-4f, "walking chords went past the ceiling or blew up (peak %.3f)", (double)r.peak());
+    }
+    std::printf("19. the bottom of RING takes the body out: the tape and its echo alone\n");
+    {
+        // a voice-like sound on a strip: a buzz with formants, in syllables
+        auto voiceLike = [](double fs) {
+            std::vector<float> b((size_t)(1.8 * fs));
+            for (size_t i = 0; i < b.size(); ++i) {
+                const double t = (double)i / fs;
+                double x = 0.0;
+                for (int h = 1; h <= 24; ++h) {
+                    const double f = 140.0 * h * (1.0 + 0.01 * std::sin(kTwoPi * 5.0 * t));     // (a voice is never dead steady)
+                    x += (std::exp(-std::pow((f - 600.0) / 250.0, 2)) + 0.6 * std::exp(-std::pow((f - 1500.0) / 300.0, 2)) + 0.15 / h) * std::sin(kTwoPi * f * t);
+                }
+                b[i] = (float)(0.2 * x * std::sqrt(std::max(0.0, std::sin(kTwoPi * 2.5 * t))) * (t < 1.6 ? 1.0 : 0.0));
+            }
+            return b;
+        };
+        // one strike of a voice with that on its strip and no echo: how loud while the tape plays, and how loud half a second after it has ended
+        auto strike = [&](int v, float ring, double& during, double& after) {
+            Rig r(true, false);
+            const std::vector<float> s = voiceLike(r.fs);
+            r.e.setTapeFromAudio(v, s.data(), s.size(), r.fs, 120.0f);
+            r.e.setValue(voiceParamId(v, VP_RING), ring);
+            r.e.setValue(voiceParamId(v, VP_RETURN), 0.0f);
+            r.e.setValue(globalParamId(GP_SPACE), 0.0f);
+            r.run(0.5);
+            r.clear();
+            r.e.audition(v);
+            r.run(3.0);
+            during = 20.0 * std::log10(r.rms(0, (size_t)(1.6 * r.fs)) + 1e-12);
+            after = 20.0 * std::log10(r.rms((size_t)(2.1 * r.fs), (size_t)(2.9 * r.fs)) + 1e-12);
+            return r.L;
+        };
+        for (int v : {BED, LINE, HAZE}) {
+            double in, inTail, out, outTail, edge, edgeTail;
+            strike(v, 0.5f, in, inTail);
+            strike(v, 0.0f, out, outTail);
+            strike(v, kBodyOut, edge, edgeTail);
+            // (BED and HAZE ring for seconds with their bodies in; LINE's ring at half its knob is over by then)
+            CHECK(outTail < -70.0 && (v == LINE || outTail < inTail - 20.0), "%s with RING at the bottom still rings after its tape has ended (%.1f dB; %.1f dB with the body in)", voiceDef(v).name, outTail, inTail);
+            CHECK(std::fabs(out - edge) < 3.5, "%s is not about as loud without its body as with it (%.1f dB against %.1f dB)", voiceDef(v).name, out, edge);
+        }
+        // at a tenth of its travel and above, RING is what it was: the body whole
+        {
+            Rig r;
+            r.e.setValue(voiceParamId(LINE, VP_RING), kBodyOut); r.run(0.3);
+            CHECK(r.e.voices_[LINE].tune.body == 1.0f, "at a tenth of RING the body is not whole");
+            r.e.setValue(voiceParamId(LINE, VP_RING), 0.05f); r.run(0.3);
+            CHECK(std::fabs(r.e.voices_[LINE].tune.body - 0.5f) < 0.02f, "half way down the last tenth of RING the body is not half out");
+            Shown got, t2;
+            r.e.setValue(voiceParamId(LINE, VP_RING), 0.0f); r.run(0.3);
+            while (r.e.popShown(t2)) {}
+            r.run(0.06);
+            while (r.e.popShown(t2)) got = t2;
+            screen::Described d;
+            screen::describe(got, d);
+            CHECK(d.t[voiceParamId(LINE, VP_RING)] == "no body", "the screen does not say a voice has no body ('%s')", d.t[voiceParamId(LINE, VP_RING)].c_str());
+        }
+    }
+    // the same hands, with no chord control touched, give the sound v0.4 gave: bare fifths at home are the same on every scale
+    {
+        auto render = [](float scaleAt01) {
+            Rig r;
+            r.e.setAbs(globalParamId(GP_SCALE), scaleAt01, 0.0);
+            r.run(6.0);
+            return r.L;
+        };
+        const std::vector<float> a = render(0.5f), b = render(0.0f), c = render(1.0f);
+        CHECK(a == b && a == c, "with the chord at home on bare fifths, the scale under it changed the sound");
     }
 
     std::printf("\n%d checks, %d failed\n", checks, failures);

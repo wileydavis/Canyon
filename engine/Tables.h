@@ -14,11 +14,14 @@ enum VoiceParam { VP_WHEN = 0, VP_TAPE, VP_TIME, VP_RETURN, VP_RING, VP_PRESENCE
 enum GlobalParam {
     GP_PULSE = 0, GP_ROOT, GP_SHADE, GP_CYCLE,          // clicking knobs
     GP_ENERGY, GP_WEIGHT, GP_LIGHT, GP_TENSION,         // long faders
-    GP_FEEL, GP_GEAR, GP_DRIFT, GP_TRAIL,               // pots
+    GP_FEEL, GP_GEAR, GP_DRIFT, GP_TRAIL,               // pots (GP_TRAIL is SCALE since v0.5)
     GP_TOUCH, GP_HEAT, GP_SPACE, GP_MEMORY,             // short faders
     GP_COUNT
 };
 enum Button { BTN_STRIKE = 0, BTN_CHOKE, BTN_BACK, BTN_KEEP, BTN_COUNT };
+// Since v0.5 the pot that was TRAIL picks the scale, and the buttons that were BACK and KEEP walk the chord down
+// and up it. (The old names are still the kept worlds', which are switched off: Engine::setWorlds.)
+constexpr int GP_SCALE = GP_TRAIL, BTN_FALL = BTN_BACK, BTN_RISE = BTN_KEEP;
 
 constexpr int kNumParams = kVoices * VP_COUNT + GP_COUNT;
 inline int voiceParamId(int voice, int vp) { return voice * VP_COUNT + vp; }
@@ -209,21 +212,103 @@ inline float rootRatio(int i) {
     return r[std::clamp(i, 0, kRootCount - 1)];
 }
 
+// RING: below this much of its travel the body fades out, until at the bottom there is none: the tape and its echo
+// alone. (For a voice on the tape, or anything else that wants no ringing.) Above it RING is the body's ring time.
+constexpr float kBodyOut = 0.1f;
+
+// ---------------------------------------------------------------------------
+// Scales, and the chords that stand on them (v0.5)
+// ---------------------------------------------------------------------------
+// Harmony has four parts. ROOT is the key: where home is. SCALE (the pot) is the scale built on it. RISE and FALL
+// walk a chord up and down that scale, one degree a press. SHADE is how the chord on that degree is filled in.
+//
+// Seven scales along the pot, dark to bright, each one note away from the one beside it, Dorian at noon.
+// r: each degree against the key, in pure intervals. semi: the same in semitones, which is what tells a minor
+// third from a major one.
+constexpr int kScaleCount = 7;
+constexpr int kScaleHome = 3;
+struct Scale { const char* name; float r[7]; int semi[7]; };
+inline const Scale& scaleAt(int i) {
+    static const Scale s[kScaleCount] = {
+        {"Hijaz",      {1.0f, 16.0f / 15.0f, 5.0f / 4.0f, 4.0f / 3.0f, 1.5f, 8.0f / 5.0f, 16.0f / 9.0f},     {0, 1, 4, 5, 7, 8, 10}},
+        {"Phrygian",   {1.0f, 16.0f / 15.0f, 6.0f / 5.0f, 4.0f / 3.0f, 1.5f, 8.0f / 5.0f, 16.0f / 9.0f},     {0, 1, 3, 5, 7, 8, 10}},
+        {"Aeolian",    {1.0f, 9.0f / 8.0f,   6.0f / 5.0f, 4.0f / 3.0f, 1.5f, 8.0f / 5.0f, 16.0f / 9.0f},     {0, 2, 3, 5, 7, 8, 10}},
+        {"Dorian",     {1.0f, 9.0f / 8.0f,   6.0f / 5.0f, 4.0f / 3.0f, 1.5f, 5.0f / 3.0f, 16.0f / 9.0f},     {0, 2, 3, 5, 7, 9, 10}},
+        {"Mixolydian", {1.0f, 9.0f / 8.0f,   5.0f / 4.0f, 4.0f / 3.0f, 1.5f, 5.0f / 3.0f, 16.0f / 9.0f},     {0, 2, 4, 5, 7, 9, 10}},
+        {"Ionian",     {1.0f, 9.0f / 8.0f,   5.0f / 4.0f, 4.0f / 3.0f, 1.5f, 5.0f / 3.0f, 15.0f / 8.0f},     {0, 2, 4, 5, 7, 9, 11}},
+        {"Lydian",     {1.0f, 9.0f / 8.0f,   5.0f / 4.0f, 45.0f / 32.0f, 1.5f, 5.0f / 3.0f, 15.0f / 8.0f},   {0, 2, 4, 6, 7, 9, 11}}};
+    return s[std::clamp(i, 0, kScaleCount - 1)];
+}
+// How many semitones lie between degree d of a scale and the degree `steps` scale steps above it.
+inline int scaleSpan(const Scale& s, int d, int steps) {
+    const int a = ((d % 7) + 7) % 7, b = (a + steps) % 7;
+    return (s.semi[b] - s.semi[a] + 12) % 12;
+}
+// A chord stands on a degree if the scale has a perfect fifth above it. Every voice leans on that fifth, so the
+// one or two degrees of each scale without it (the diminished one, Hijaz's augmented one) are walked past.
+inline bool degreeStands(const Scale& s, int d) { return scaleSpan(s, d, 4) == 7; }
+inline int standingCount(const Scale& s) { int n = 0; for (int d = 0; d < 7; ++d) n += degreeStands(s, d) ? 1 : 0; return n; }
+// The next degree a chord stands on, walking up (+1) or down (-1); the scale goes round.
+inline int walkFrom(const Scale& s, int d, int dir) {
+    for (int i = 0; i < 7; ++i) { d = (((d + dir) % 7) + 7) % 7; if (degreeStands(s, d)) break; }
+    return d;
+}
+// Which way home is nearer from a degree, in presses: -1 FALL, +1 RISE, 2 either, 0 it is home.
+inline int homeward(const Scale& s, int d) {
+    if (d == 0) return 0;
+    int up = 0, down = 0;
+    for (int x = d; x != 0 && up < 8; ++up) x = walkFrom(s, x, +1);
+    for (int x = d; x != 0 && down < 8; ++down) x = walkFrom(s, x, -1);
+    return up == down ? 2 : (up < down ? 1 : -1);
+}
+
+// SHADE: how the chord on that degree is filled in. Home is bare fifths, which is the same on every degree of
+// every scale. To the left the chord hangs open, with a second or a fourth where its third would be, so it is
+// neither major nor minor; to the right it is filled in, with its third as the scale has it. The far side of
+// each adds one more tone on top. A chord is tuned pure against its own root, whatever the degree.
+//   r[0] the root, r[1] the colour, r[2] the fifth, r[3] the tone on top (or the octave): the voices count on that order.
 constexpr int kShadeCount = 9;
 constexpr int kShadeHome = 4;
 struct Chord { int n; float r[4]; const char* name; };
-inline const Chord& shadeChord(int i) {
-    static const Chord c[kShadeCount] = {
-        {4, {1.0f, 7.0f / 6.0f, 1.5f, 1.75f}, "septimal dark"},
-        {4, {1.0f, 1.2f, 1.5f, 1.8f}, "minor seventh"},
-        {3, {1.0f, 1.2f, 1.5f, 2.0f}, "minor"},
-        {3, {1.0f, 4.0f / 3.0f, 1.5f, 2.0f}, "sus four"},
-        {2, {1.0f, 1.5f, 2.0f, 3.0f}, "bare fifths"},
-        {3, {1.0f, 1.125f, 1.5f, 2.0f}, "sus two"},
-        {3, {1.0f, 1.25f, 1.5f, 2.0f}, "major"},
-        {4, {1.0f, 1.25f, 1.5f, 1.875f}, "major seventh"},
-        {4, {1.0f, 1.25f, 1.5f, 1.75f}, "harmonic seventh"}};
-    return c[std::clamp(i, 0, kShadeCount - 1)];
+inline const Chord& bareFifths() {
+    static const Chord c = {2, {1.0f, 1.5f, 2.0f, 3.0f}, "bare fifths"};
+    return c;
+}
+inline const char* shadeName(int i) {
+    static const char* n[kShadeCount] = {"seventh sus four", "seventh sus two", "sus four", "sus two", "bare fifths",
+                                         "triad", "sixth", "seventh", "add nine"};
+    return n[std::clamp(i, 0, kShadeCount - 1)];
+}
+inline Chord chordOn(const Scale& s, int degree, int shade) {
+    shade = std::clamp(shade, 0, kShadeCount - 1);
+    if (shade == kShadeHome) return bareFifths();
+    const int d = ((degree % 7) + 7) % 7;
+    auto second = [&] { const int k = scaleSpan(s, d, 1); return k <= 1 ? 16.0f / 15.0f : (k == 2 ? 9.0f / 8.0f : 7.0f / 6.0f); };
+    auto third = [&] { return scaleSpan(s, d, 2) <= 3 ? 6.0f / 5.0f : 5.0f / 4.0f; };
+    auto fourth = [&] { const int k = scaleSpan(s, d, 3); return k <= 4 ? 5.0f / 4.0f : (k == 5 ? 4.0f / 3.0f : 45.0f / 32.0f); };
+    auto sixth = [&] { return scaleSpan(s, d, 5) <= 8 ? 8.0f / 5.0f : 5.0f / 3.0f; };
+    // (a minor seventh: 7/4 over a major third or an open second, the seventh partial; 9/5 over a minor third,
+    // a pure fifth above it; 16/9 over a fourth, a pure fourth above that)
+    auto seventh = [&](float minor) { return scaleSpan(s, d, 6) >= 11 ? 15.0f / 8.0f : minor; };
+    Chord c = {3, {1.0f, 1.0f, 1.5f, 2.0f}, shadeName(shade)};
+    switch (shade) {
+        case 0: c.n = 4; c.r[1] = fourth(); c.r[3] = seventh(16.0f / 9.0f); break;
+        case 1: c.n = 4; c.r[1] = second(); c.r[3] = seventh(7.0f / 4.0f); break;
+        case 2: c.r[1] = fourth(); break;
+        case 3: c.r[1] = second(); break;
+        case 5: c.r[1] = third(); break;
+        case 6: c.n = 4; c.r[1] = third(); c.r[3] = sixth(); break;
+        case 7: c.n = 4; c.r[1] = third(); c.r[3] = seventh(c.r[1] > 1.22f ? 7.0f / 4.0f : 9.0f / 5.0f); break;
+        default: c.n = 4; c.r[1] = third(); c.r[3] = 2.0f * second(); break;
+    }
+    return c;
+}
+// What a chord on that degree is called: its place in the key, small letters when its third is minor.
+inline const char* degreeName(const Scale& s, int degree) {
+    static const char* major[12] = {"I", "bII", "II", "bIII", "III", "IV", "#IV", "V", "bVI", "VI", "bVII", "VII"};
+    static const char* minor[12] = {"i", "bii", "ii", "biii", "iii", "iv", "#iv", "v", "bvi", "vi", "bvii", "vii"};
+    const int d = ((degree % 7) + 7) % 7;
+    return (scaleSpan(s, d, 2) <= 3 ? minor : major)[s.semi[d]];
 }
 
 // ----------------------------------------------------------------------------

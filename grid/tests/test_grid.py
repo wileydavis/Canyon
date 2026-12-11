@@ -23,9 +23,9 @@ VOICES = ["GROUND", "KNOCK", "SNAP", "DUST", "DEEP", "BED", "LINE", "HAZE"]
 ROWS = ["TIME", "RETURN", "RING", "PRESENCE"]
 KNOBS = ["PULSE", "ROOT", "SHADE", "CYCLE"]
 LONG = ["ENERGY", "WEIGHT", "LIGHT", "TENSION"]
-POTS = ["FEEL", "GEAR", "DRIFT", "TRAIL"]
+POTS = ["FEEL", "GEAR", "DRIFT", "SCALE"]
 SHORT = ["TOUCH", "HEAT", "SPACE", "MEMORY"]
-BUTTONS = ["STRIKE", "CHOKE", "BACK", "KEEP"]
+BUTTONS = ["STRIKE", "CHOKE", "FALL", "RISE"]
 LEFT_EF44, MIDDLE_EF44, RIGHT_EF44, LEFT_EN16, PBF4, RIGHT_EN16 = range(6)
 # red: how things stand; amber: chosen, or will strike; green: a strike landing; blue: waiting on the hand
 RED, AMBER, GREEN, BLUE, MUTED, NO_HOST = (255, 0, 0), (255, 2 * W.LOOK[5], 0), (0, 255, 0), (0, 80, 255), (0, 20, 64), (40, 0, 0)
@@ -347,17 +347,38 @@ class Grid(unittest.TestCase):
             d = self.led(RIGHT_EN16, i)
             if (d["r"], d["g"], d["b"]) != GREEN and d["phase"] != PASS:
                 self.assertEqual(((d["r"], d["g"], d["b"]), d["phase"]), (RED, REST), "a muted voice's bar shows a strike at %d" % i)
-        # KEEP held: it waits, then says let go; let go, the place is kept
-        self.rig.do(lambda: m.button(11, True))
+        # RISE and FALL walk the chord up and down the scale the SCALE pot has picked; amber is the shorter way home
+        p = self.rig.mods[PBF4]
+        self.rig.do(lambda: p.absolute(3, 64))               # the pot at noon: Dorian
         self.rig.run(200)
-        self.assertEqual(self.led(PBF4, 11)["shape"], 3, "KEEP held is not a slow pulse")
-        self.rig.run(600)
-        self.assertEqual(self.led(PBF4, 11)["shape"], 2, "KEEP ready is not a fast blink")
+        self.assertEqual((self.rig.get("scale"), self.rig.get("degree")), (3, 0))
+        self.assertEqual((self.colour(PBF4, 10), self.colour(PBF4, 11)), (RED, RED), "at home neither FALL nor RISE should be amber")
+        t0 = self.rig.now
+        self.rig.do(lambda: m.button(11, True))
+        self.rig.run(60)
         self.rig.do(lambda: m.button(11, False))
         self.rig.run(200)
-        place = round(self.param("TRAIL") * 6)
-        self.assertEqual(self.rig.get("placeused %d" % place), 1)
-        self.assertEqual(self.led(PBF4, 11)["phase"], 60, "KEEP's light does not say a world is kept here")
+        self.assertEqual(self.inputs_from(PBF4, t0), [(PBF4, 43, 127), (PBF4, 43, 0)])
+        self.assertEqual(self.rig.get("degree"), 1, "RISE did not walk the chord up one")
+        self.assertEqual((self.colour(PBF4, 10), self.colour(PBF4, 11)), (AMBER, RED), "one above home, FALL is the way home and should be amber")
+        self.rig.do(lambda: m.button(10, True))
+        self.rig.do(lambda: m.button(10, False))
+        self.rig.do(lambda: m.button(10, True))
+        self.rig.do(lambda: m.button(10, False))
+        self.rig.run(200)
+        self.assertEqual(self.rig.get("degree"), 6, "FALL twice from one above home is not the chord below home")
+        self.assertEqual((self.colour(PBF4, 10), self.colour(PBF4, 11)), (RED, AMBER), "one below home, RISE is the way home and should be amber")
+        self.rig.do(lambda: m.button(10, True))              # both down: home
+        self.rig.do(lambda: m.button(11, True))
+        self.rig.run(100)
+        self.rig.do(lambda: m.button(10, False))
+        self.rig.do(lambda: m.button(11, False))
+        self.rig.run(200)
+        self.assertEqual(self.rig.get("degree"), 0, "FALL and RISE together are not home")
+        self.rig.do(lambda: p.absolute(3, 0))                # the pot hard left: Hijaz
+        self.rig.run(200)
+        self.assertEqual(self.rig.get("scale"), 0)
+        self.assertEqual(self.rig.get("placeused 3"), 0, "something was kept: the worlds are meant to be gone")
 
     def test_a_take_through_the_real_profile(self):
         self.up()

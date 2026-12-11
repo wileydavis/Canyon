@@ -27,7 +27,7 @@ constexpr double kHoldSeconds = 0.5;      // hold to arm, hold to keep
 
 const char* kVoiceParamNames[VP_COUNT] = {"WHEN", "TAPE", "TIME", "RETURN", "RING", "PRESENCE"};
 const char* kGlobalNames[GP_COUNT] = {"PULSE", "ROOT", "SHADE", "CYCLE", "ENERGY", "WEIGHT", "LIGHT", "TENSION",
-                                      "FEEL", "GEAR", "DRIFT", "TRAIL", "TOUCH", "HEAT", "SPACE", "MEMORY"};
+                                      "FEEL", "GEAR", "DRIFT", "SCALE", "TOUCH", "HEAT", "SPACE", "MEMORY"};
 
 // How hard a strike lands, by the level of the bar it falls on.
 constexpr float kRungVel[kLevels] = {1.0f, 1.0f, 0.97f, 0.95f, 0.92f, 0.9f, 0.8f, 0.7f};
@@ -199,7 +199,7 @@ void Engine::setDefaults() {
     g(GP_FEEL) = 0.1f;
     g(GP_GEAR) = 0.5f;
     g(GP_DRIFT) = 0.2f;
-    g(GP_TRAIL) = 0.0f;
+    g(GP_SCALE) = 0.5f;                           // Dorian, at noon
     g(GP_TOUCH) = 0.6f;
     g(GP_HEAT) = 0.35f;
     g(GP_SPACE) = 0.3f;
@@ -407,7 +407,7 @@ void Engine::levelTape(int voice, TapeData* t) {
     dsp.reset();
     VoiceTune tu;
     tu.sub = 48.0f;
-    tu.chord = &shadeChord(kShadeHome);
+    tu.chord = &bareFifths();
     tu.t60 = d.t60Min * std::pow(d.t60Max / d.t60Min, d.defRing);
     dsp.strike(tu, 0);
     const int n = t->n;
@@ -532,7 +532,7 @@ void Engine::applyAbs(int id, float v, double time) {
     }
     lastAbsTime_[id] = time;
     value_[id] = v;
-    if (id == globalParamId(GP_TRAIL)) {
+    if (id == globalParamId(GP_TRAIL) && worlds_) {
         trailU_ = v;
         if (keepDown_) keepTrailMoved_ = true;   // KEEP is held: the world stands still while you choose where it goes
         else applyTrail(v, false);
@@ -634,8 +634,22 @@ void Engine::applyButton(int btn, bool down) {
                 for (auto& V : voices_) V.echo.restoreRegen();
             }
             break;
-        case BTN_BACK: if (down) back(); break;
+        case BTN_BACK:
+            if (!worlds_) {
+                // FALL: the chord walks down the scale. With RISE already down: home.
+                fallDown_ = down;
+                if (down) { if (riseDown_) { degree_ = 0; note(Note::Chord, 0, (float)scale()); } else walk(-1); }
+                break;
+            }
+            if (down) back();
+            break;
         case BTN_KEEP:
+            if (!worlds_) {
+                // RISE: the chord walks up the scale. With FALL already down: home.
+                riseDown_ = down;
+                if (down) { if (fallDown_) { degree_ = 0; note(Note::Chord, 0, (float)scale()); } else walk(+1); }
+                break;
+            }
             if (down) {
                 keepDown_ = true; keepReady_ = false; keepTrailMoved_ = false; keepStart_ = clock_;
             } else if (keepDown_) {
@@ -812,7 +826,15 @@ void Engine::disarm() {
 // ----------------------------------------------------------------------------
 // Which kept places lie either side of a TRAIL position, and how far between
 // them it is. False when nothing has been kept.
+// The chord walks to the next degree of the scale it can stand on. What is ringing is retuned where it rings, as
+// a turn of ROOT retunes it: the next strike is in the new chord and so are the tails of the last.
+void Engine::walk(int dir) {
+    degree_ = walkFrom(scaleAt(scale()), degree_, dir);
+    note(Note::Chord, degree_, (float)scale());
+}
+
 bool Engine::trailAt(float u, int& lo, int& hi, float& mix, float& pos) const {
+    if (!worlds_) return false;
     bool any = false;
     for (const auto& p : places_) any = any || p.used;
     lo = hi = -1; mix = 0.0f; pos = 0.0f;
@@ -1073,9 +1095,23 @@ void Engine::updateControlRate() {
     }
 
     cycleTicks_ = 16 * cycleBars(steppedIndex(globalParamId(GP_CYCLE)));
-    const float rootR = rootRatio(steppedIndex(globalParamId(GP_ROOT)));
+    // Harmony: ROOT is the key, the pot picks the scale on it, the chord stands on a degree of that scale and
+    // SHADE fills it in. The pot has seven places; it has to be moved well past the line between two before the
+    // scale changes, so a pot left near a line never flutters between two scales.
+    {
+        const float u = clampf(value_[globalParamId(GP_SCALE)], 0.0f, 1.0f) * (float)(kScaleCount - 1);
+        const int was = scaleIdx_;
+        if (scaleIdx_ < 0 || std::fabs(u - (float)scaleIdx_) > 0.62f) scaleIdx_ = std::clamp((int)std::lround(u), 0, kScaleCount - 1);
+        const Scale& sc = scaleAt(scaleIdx_);
+        const int stood = degree_;
+        if (!degreeStands(sc, degree_)) degree_ = walkFrom(sc, degree_, -1);    // the new scale has no chord here: the one below
+        if (was >= 0 && (was != scaleIdx_ || stood != degree_)) note(Note::Chord, degree_, (float)scaleIdx_);
+    }
+    const Scale& scale = scaleAt(scaleIdx_);
+    const float rootR = rootRatio(steppedIndex(globalParamId(GP_ROOT))) * scale.r[degree_];
     subHz_ = (bpm_ / 60.0f) * kSubMultiple * rootR;
-    const Chord& chord = shadeChord(steppedIndex(globalParamId(GP_SHADE)));
+    chordNow_ = chordOn(scale, degree_, steppedIndex(globalParamId(GP_SHADE)));
+    const Chord& chord = chordNow_;
     ceiling_ = energyCeiling(hand(GP_ENERGY));
     gear_ = gearSticky(hand(GP_GEAR), &gearLocked_);
 
@@ -1197,6 +1233,7 @@ void Engine::updateControlRate() {
         V.tune.beatHz = (v == BED || v == HAZE) ? lean * (bpm_ / 60.0f) : 0.0f;   // partner tones beat in time
         V.tune.slotRelax = relax_;
         V.tune.choked = chokeHeld_;
+        V.tune.body = clampf(ring / kBodyOut, 0.0f, 1.0f);     // the lowest tenth of RING: the body fades out, the tape alone is left
         if (!V.bending) V.dsp.tune(V.tune);
 
         // PRESENCE: tape against the head. From the top the strike recedes and darkens;
@@ -1394,6 +1431,10 @@ void Engine::publish() {
     s.follow = (uint8_t)(extHold_ ? 2 : (slaved_ ? 1 : 0));
     s.at = (double)clock_;
     s.per16 = schedPeriod_;
+    s.scale = (uint8_t)scale();
+    s.degree = (uint8_t)degree_;
+    s.homeward = (int8_t)homeward(scaleAt(scale()), degree_);
+    s.worlds = worlds_ ? 1 : 0;
     if (started_) {
         double ph = std::fmod((double)schedTick_ - (schedTime_ - (double)clock_) / schedPeriod_, (double)cycleTicks_);
         if (ph < 0.0) ph += (double)cycleTicks_;

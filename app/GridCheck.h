@@ -716,6 +716,22 @@ inline int gridCheck(int* count = nullptr, bool quiet = false) {
             keep(R, 1.5, a);
             check(a.outOfOrder == 0 && a.wrongStep == 0 && a.worst < 0.002, "a module that came again does not keep time (%d out of order, %.1f ms)", a.outOfOrder, a.worst * 1000.0);
         }
+        // RISE and FALL walk the chord up and down the scale the pot has picked; amber is the shorter way home
+        {
+            const Control* rise = R.ctl("RISE");
+            const Control* fall = R.ctl("FALL");
+            R.toHost(R.mod[4].moved(R.ctl("SCALE")->element, 64)); R.run(0.2);
+            check(R.e.scale() == kScaleHome && R.e.degree() == 0 && R.mod[4].state[(size_t)fall->element] == stLevel && R.mod[4].state[(size_t)rise->element] == stLevel,
+                  "at home in Dorian FALL or RISE is lit as a way home (scale %d, degree %d)", R.e.scale(), R.e.degree());
+            press(R, "RISE"); R.run(0.2);
+            check(R.e.degree() == 1 && R.mod[4].state[(size_t)fall->element] == stSelected && R.mod[4].state[(size_t)rise->element] == stLevel,
+                  "RISE did not walk the chord up one, or FALL is not amber as the way home (degree %d)", R.e.degree());
+            press(R, "FALL"); press(R, "FALL"); R.run(0.2);
+            check(R.e.degree() == 6 && R.mod[4].state[(size_t)rise->element] == stSelected && R.mod[4].state[(size_t)fall->element] == stLevel,
+                  "FALL twice did not walk the chord to the one below home, or RISE is not amber (degree %d)", R.e.degree());
+            press(R, "RISE"); R.run(0.2);
+            check(R.e.degree() == 0, "the chord did not come home");
+        }
         // the modules gone, nothing is left stepping
         R.host.end(); R.run(0.2);
         int still = 0;

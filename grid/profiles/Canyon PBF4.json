@@ -1,7 +1,7 @@
 {
   "id": "f84f7c9c-5ab1-507b-bca7-939379867b5a",
   "name": "Canyon PBF4",
-  "description": "Canyon, for the PBF4 (FEEL, GEAR, DRIFT, TRAIL; TOUCH, HEAT, SPACE, MEMORY; STRIKE, CHOKE, BACK, KEEP). Load it on Canyon's page only. Grid protocol 1, profile revision 2, instance 15303429360.",
+  "description": "Canyon, for the PBF4 (FEEL, GEAR, DRIFT, SCALE; TOUCH, HEAT, SPACE, MEMORY; STRIKE, CHOKE, FALL, RISE). Load it on Canyon's page only. Grid protocol 1, profile revision 2, instance 15303429360.",
   "type": "PBF4",
   "configType": "profile",
   "version": {

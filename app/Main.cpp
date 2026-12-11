@@ -250,6 +250,7 @@ static int loadMap(App& a, const std::string& path) {
         std::string name, tok;
         if (!std::getline(ss, name, '|')) continue;
         while (!name.empty() && name.back() == ' ') name.pop_back();
+        if (name == "TRAIL") name = "SCALE"; else if (name == "BACK") name = "FALL"; else if (name == "KEEP") name = "RISE";   // (their names until v0.5)
         int vals[3] = {-1, -1, -1};
         for (int k = 0; k < 3 && std::getline(ss, tok, '|'); ++k) vals[k] = std::atoi(tok.c_str());
         for (auto& c : a.surface) if (c.name == name) { c.channel = vals[0]; c.number = vals[1]; c.lsb = vals[2]; ++n; }

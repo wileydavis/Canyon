@@ -42,7 +42,7 @@ inline std::vector<Control> makeSurface() {
     }
     static const int knob[4] = {GP_PULSE, GP_ROOT, GP_SHADE, GP_CYCLE}, longF[4] = {GP_ENERGY, GP_WEIGHT, GP_LIGHT, GP_TENSION};
     static const int pot[4] = {GP_FEEL, GP_GEAR, GP_DRIFT, GP_TRAIL}, shortF[4] = {GP_TOUCH, GP_HEAT, GP_SPACE, GP_MEMORY};
-    static const char* btn[4] = {"STRIKE", "CHOKE", "BACK", "KEEP"};
+    static const char* btn[4] = {"STRIKE", "CHOKE", "FALL", "RISE"};
     for (int i = 0; i < 4; ++i) {
         add(Engine::paramName(globalParamId(knob[i])), K_TURN, globalParamId(knob[i]), 1, i);
         add(std::string(Engine::paramName(globalParamId(knob[i]))) + " press", K_PUSH, globalParamId(knob[i]), 1, i);

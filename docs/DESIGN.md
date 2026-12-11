@@ -339,6 +339,51 @@ Frames of lights are paced: two to a service for the lights that keep time,
 then one or two of the ordinary kind; a module's bar at most once in 60 ms,
 so a sweep of ENERGY does not flood it.
 
+## Chords that obey a scale, and a strip with no body (v0.5)
+
+Asked for: ROOT to obey a scale so that moving it makes progressions; then,
+since the kept worlds were never used, the walk on a button and the scale on
+the pot that was TRAIL. And a voice recorded onto LINE sounded right except
+for the body ringing after it.
+
+Harmony now has four parts, each on the control suited to it. ROOT, a
+clicking knob, is the key, as before (twelve pure fifths). SCALE, a pot, is
+the scale built on it: its angle is the scale, seen without a light. RISE and
+FALL, buttons, walk the chord up and down the scale, because a chord change
+is a moment and wants a press. SHADE, a clicking knob, is how the chord on
+that degree is filled in.
+
+The seven scales are ordered so that each is one note from its neighbour
+(Lydian, Ionian, Mixolydian, Dorian, Aeolian, Phrygian, then Hijaz, which is
+Phrygian with its third raised), with Dorian, the symmetric one, at noon. The
+pot has to pass well beyond the line between two places before the scale
+changes, so a pot left near a line does not flutter between two scales.
+
+Every voice leans on a perfect fifth above the chord's root (the kick's
+choice of root or fifth, the bass, the bed's strum). So a chord stands only
+on degrees whose fifth is perfect: the walk passes the one diminished degree
+of each diatonic scale and Hijaz's three, leaving six chords, or four. If the
+scale changes under a chord whose degree no longer stands, the chord goes to
+the one below.
+
+A chord is tuned pure against its own root, whatever the degree: thirds 5/4
+or 6/5 as the scale gives them, sixths 5/3 or 8/5, a minor seventh 7/4 over a
+major third or an open second, 9/5 over a minor third, 16/9 over a fourth.
+Its root is the scale's own degree. So a chord's tones can sit a comma or so
+from the scale's (the widest, 7/4 for a minor seventh, by up to 49 cents):
+the price of every chord ringing clean in resonators that ring for seconds.
+SHADE's home, bare fifths, is the same on every degree of every scale, which
+is why none of this changes the sound until a chord control is touched.
+
+RING's bottom tenth fades the body out and brings the raw tape up in its
+place, whole, without the high-pass it has when it only rides beside a body.
+Each voice's raw level is set so that a voice-like take is about as loud
+without the body as with it (within 2 dB, more if a held note sits on one of
+the body's own resonances). From a tenth up, RING is exactly what it was.
+
+The kept worlds (TRAIL, KEEP, BACK) are switched off, not yet taken out:
+`Engine::setWorlds`. Their tests still run, with them switched on.
+
 ## Open questions for hardware
 
 Whether a helper file may send plain MIDI (the TAPE faders depend on it, and

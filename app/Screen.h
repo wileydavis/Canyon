@@ -169,6 +169,9 @@ inline void describe(const Shown& s, Described& d) {
             const int id = voiceParamId(vo, VP_RING);
             d.v[id] = s.value[id];
             d.t[id] = seconds(s.t60[vo]);
+            // (the lowest tenth of the knob: the body fades out, until the tape and its echo are all there is)
+            if (s.value[id] <= 0.004f) { d.t[id] = "no body"; d.u[id] = "the tape alone"; }
+            else if (s.value[id] < kBodyOut) d.u[id] = "body " + pct(s.value[id] / kBodyOut);
         }
         {   // PRESENCE
             const int id = voiceParamId(vo, VP_PRESENCE);
@@ -204,14 +207,15 @@ inline void describe(const Shown& s, Described& d) {
         const int k = rootIdx - kRootHome;
         d.v[id] = (float)rootIdx / (float)(kRootCount - 1);
         d.t[id] = k == 0 ? "home" : (std::string(k > 0 ? "+" : "\xE2\x88\x92") + fmt("%.0f", (double)std::abs(k)) + (std::abs(k) == 1 ? " fifth" : " fifths"));
-        d.u[id] = noteName((double)s.subHz);
+        // (the key's own note: the chord may be standing on another degree of the scale)
+        d.u[id] = noteName((double)s.subHz / (double)scaleAt(s.scale).r[std::min((int)s.degree, 6)]);
         if (k == 0) d.f[id] |= F_LOCKED;
     }
     {   // SHADE
         const int id = G(GP_SHADE);
         const int idx = Engine::steppedIndexOf(id, s.value[id]);
         d.v[id] = (float)idx / (float)(kShadeCount - 1);
-        d.t[id] = shadeChord(idx).name;
+        d.t[id] = shadeName(idx);
         if (idx == kShadeHome) d.f[id] |= F_LOCKED;
     }
     {   // CYCLE
@@ -267,7 +271,13 @@ inline void describe(const Shown& s, Described& d) {
         d.t[id] = pct(x);
         if (d.u[id].empty() && x >= 0.8f) d.u[id] = "free";
     }
-    {   // TRAIL
+    if (!s.worlds) {   // SCALE: the scale the pot has picked, and the chord standing on it
+        const int id = abs01(GP_SCALE, x);
+        const Scale& sc = scaleAt(s.scale);
+        d.t[id] = sc.name;
+        if (d.u[id].empty()) d.u[id] = std::string("chord ") + degreeName(sc, s.degree) + (s.degree == 0 ? ", home" : "");
+        if (s.scale == kScaleHome) d.f[id] |= F_LOCKED;
+    } else {   // TRAIL (the kept worlds of v0.1 to v0.4, when they are switched on)
         const int id = abs01(GP_TRAIL, x);
         d.t[id] = fmt("place %.0f", (double)(s.keepPlace + 1));
         if (d.u[id].empty()) {
@@ -308,6 +318,18 @@ inline void describe(const Shown& s, Described& d) {
         id = shownButton(BTN_CHOKE);
         d.t[id] = s.choke ? "held" : "";
         if (s.choke) { d.v[id] = 1.0f; d.f[id] |= F_LIT | F_ALERT; }
+        if (!s.worlds) {
+            // FALL and RISE: where a press would take the chord; lit when that is the shorter way home
+            const Scale& sc = scaleAt(s.scale);
+            const int ids[2] = {shownButton(BTN_FALL), shownButton(BTN_RISE)};
+            for (int k = 0; k < 2; ++k) {
+                const int dir = k == 0 ? -1 : 1, to = walkFrom(sc, s.degree, dir);
+                d.t[ids[k]] = std::string("to ") + degreeName(sc, to);
+                d.u[ids[k]] = to == 0 ? "home" : (dir < 0 ? "down the scale" : "up the scale");
+                if (s.homeward == dir || s.homeward == 2) { d.v[ids[k]] = 1.0f; d.f[ids[k]] |= F_LIT; }
+            }
+            return;
+        }
         id = shownButton(BTN_BACK);
         const int drops = (int)s.backKnobs + (int)s.backTapes;
         if (s.undo) { d.t[id] = "restores"; d.u[id] = "press again"; }
@@ -487,14 +509,18 @@ public:
         std::snprintf(b, sizeof b, ",\"six\":%d,", six % 16);
         j += b;
         j += "\"line\":\"" + esc(line) + "\",\"out\":\"" + esc(out) + "\",\"cycle\":\"" + esc(cyc) + "\"}";
-        // the trail
+        // the strip of seven places: the seven scales along the pot, the one in use marked, the pot's own place under them
+        // (with the kept worlds switched on, as before: the places kept along TRAIL)
         std::string tt;
         int kept = 0;
         for (int i = 0; i < kPlaces; ++i) kept += s.placeUsed[i];
-        tt = kept == 0 ? "trail: nothing kept" : fmt(kept == 1 ? "trail: %.0f place kept" : "trail: %.0f places kept", (double)kept);
+        if (!s.worlds) {
+            const Scale& sc = scaleAt(s.scale);
+            tt = std::string(sc.name) + ": chord " + degreeName(sc, s.degree) + (s.degree == 0 ? ", home" : "");
+        } else tt = kept == 0 ? "trail: nothing kept" : fmt(kept == 1 ? "trail: %.0f place kept" : "trail: %.0f places kept", (double)kept);
         j += ",\"trail\":{\"used\":[";
-        for (int i = 0; i < kPlaces; ++i) { j += i ? "," : ""; j += s.placeUsed[i] ? "1" : "0"; }
-        std::snprintf(b, sizeof b, "],\"keep\":%d,\"at\":%.3f,", (int)s.keepPlace, (double)clampf(s.value[globalParamId(GP_TRAIL)], 0.0f, 1.0f));
+        for (int i = 0; i < kPlaces; ++i) { j += i ? "," : ""; j += (!s.worlds || s.placeUsed[i]) ? "1" : "0"; }
+        std::snprintf(b, sizeof b, "],\"keep\":%d,\"at\":%.3f,", s.worlds ? (int)s.keepPlace : (int)s.scale, (double)clampf(s.value[globalParamId(GP_TRAIL)], 0.0f, 1.0f));
         j += b;
         j += "\"text\":\"" + esc(tt) + "\"}";
         {

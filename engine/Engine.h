@@ -15,6 +15,7 @@ struct Note {
     enum Kind {
         Armed, Disarmed, Rolling, PassEnded, Printed, NothingWritten, Busy,
         Kept, KeepHold, Back, BackUndone, Started, Struck, Cycle, Muted, Unmuted,
+        Chord,                                        // the chord moved, or the scale under it (voice: the degree; a: the scale)
         SessionAsk,                                   // PULSE was held: start or stop recording the session
         ClockFound, ClockLost, ClockStart, ClockStop, ClockContinue   // another machine's clock (a = its tempo)
     };
@@ -107,6 +108,11 @@ struct Shown {
     // when this picture was true (the engine's own count of samples), and how long a sixteenth is now, in samples:
     // with pos16 they say when any sixteenth is made, so lights elsewhere can be lined up with what is heard
     double at = 0.0, per16 = 6000.0;
+    // harmony (v0.5): the scale the pot has picked, the degree the chord stands on, and which way home is nearer
+    // (-1 FALL, +1 RISE, 2 either, 0 it is home); whether the kept worlds of v0.1 to v0.4 are on (they are not)
+    uint8_t scale = kScaleHome, degree = 0;
+    int8_t homeward = 0;
+    uint8_t worlds = 0;
 };
 
 class Engine {
@@ -168,6 +174,12 @@ public:
     bool rolling() const { return rec_.st == Rec::Rolling; }
     bool muted(int v) const { return voices_[v].muted; }
     bool placeUsed(int i) const { return places_[i].used; }
+    int scale() const { return scaleIdx_ < 0 ? kScaleHome : scaleIdx_; }
+    int degree() const { return degree_; }
+    const Chord& chord() const { return chordNow_; }
+    // The kept worlds along TRAIL, with KEEP and BACK (v0.1 to v0.4). Off since v0.5: that pot and those buttons
+    // are SCALE, RISE and FALL. The code is still here, and its tests run with this on. Set before audio starts.
+    void setWorlds(bool on) { worlds_ = on; }
     float cue(int v) const { return voices_[v].strip.cue01(); }
     uint32_t worldVersion() const { return worldVersion_.load(std::memory_order_relaxed); }
     float gainReductionDb() const { return master_.gainReductionDb(); }
@@ -346,6 +358,12 @@ private:
     // worlds
     Place places_[kPlaces];
     float trailU_ = 0.0f;
+    bool worlds_ = false;
+    // harmony
+    int scaleIdx_ = -1, degree_ = 0;        // (-1: the pot has not been read yet)
+    bool fallDown_ = false, riseDown_ = false;
+    Chord chordNow_ = bareFifths();
+    void walk(int dir);
     int trailLo_ = -1, trailHi_ = -1, trailSide_ = 0;
     // The tape the trail last asked each strip for (as base_ is for the knobs). A strip follows the trail only
     // when the trail itself asks for another tape there: a take made since rides along until BACK, as a turned knob does.

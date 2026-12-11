@@ -6,7 +6,28 @@ rhythm, one too fast to count is a note, many at once is a room. The six Grid
 modules are the whole instrument; a screen is there to learn it by, and to be
 put away.
 
-This is v0.4: **the Grid's lights, redone.** Red is how things stand, amber is
+This is v0.5: **chords, and a strip with no body.**
+
+- **SCALE** (the pot that was TRAIL) picks one of seven scales, dark to bright,
+  each one note away from the one beside it: Hijaz, Phrygian, Aeolian, Dorian
+  at noon, Mixolydian, Ionian, Lydian.
+- **RISE and FALL** (the buttons that were KEEP and BACK) walk the chord up and
+  down that scale, one degree a press. Both at once: home. On the Grid the one
+  that is the shorter way home is amber; at home neither is.
+- **ROOT** is still the key. **SHADE** is now how the chord is filled in: home
+  is bare fifths; to the right a triad, a sixth, a seventh, an added ninth,
+  with the third the scale gives that degree; to the left it hangs open (sus
+  two, sus four, then each with a seventh). Every chord is tuned pure against
+  its own root.
+- **The bottom tenth of RING takes a voice's body out**: at the very bottom
+  you hear the tape and its echo alone. For a voice on a strip (LINE suits
+  one), or anything else that should not ring.
+- TRAIL, the kept places, KEEP and BACK's old job are gone from the
+  instrument. A restart is still where you stopped.
+
+Nothing to reload: the profiles are v0.4's (revision 2).
+
+What came with v0.4: **the Grid's lights, redone.** Red is how things stand, amber is
 what is chosen or will strike, green is a strike landing, blue is something
 waiting on your hand. Each EN16 is one bar of sixteen steps for the voice you
 last touched on its side: amber where it will strike at WHEN and ENERGY as
@@ -91,11 +112,9 @@ limit of 80). Silence at the head of a file is taken off. Tape speed follows
 the pulse, so a sound plays at its own speed at 120, or at the tempo in its
 name if it has one ("break 132bpm.wav").
 
-A plain start is where you stopped, kept or not: the knobs you had turned
-and the takes you had made since the last KEEP come back as they were, and
-BACK would still drop them. TRAIL's pot is read where it stands; if it was
-moved while Canyon was off, the world walks there as it would have under
-your hand.
+A plain start is where you stopped: the knobs you had turned and the takes
+you had made come back as they were. The chord starts at home; the SCALE pot,
+like every pot and fader, is read where it stands.
 
 `--default` and `--samples` never write over the last session: its files are
 moved into a folder beside the others ("set aside", with the date) and Canyon
@@ -170,9 +189,10 @@ and it is served to this machine and no other.
 - Under WHEN, "Energy: beat" means ENERGY is holding that voice to a coarser
   level than its knob asks for. Under TIME, "loop" or "note" is what GEAR has
   made of that echo.
-- BACK says what it would drop ("drops 3", "2 knobs, 1 tape"). KEEP says which
-  of the seven places it would write, and the squares above TRAIL show which
-  are kept.
+- SCALE names the scale and the chord standing on it ("Dorian", "chord bIII");
+  the seven squares above it are the seven scales, the one in use marked.
+  FALL and RISE say where a press would take the chord ("to ii", "to IV").
+  Under RING, "body 40%" and "no body" are the bottom tenth of the knob.
 - The top line has the tempo and the root it makes, how hard the output is
   being held, and the last thing Canyon said (the lines the terminal prints).
 
@@ -201,11 +221,11 @@ the left: GROUND, KNOCK, SNAP, DUST. Sung on the right: DEEP, BED, LINE, HAZE.
 
 | | strike | body | air | time |
 |---|---|---|---|---|
-| EF44 knob | PULSE 60 to 180 (hold: record the session) | ROOT (hold: home) | SHADE (hold: home) | CYCLE 1 to 64 bars |
+| EF44 knob | PULSE 60 to 180 (hold: record the session) | ROOT: the key (hold: home) | SHADE: how the chord is filled in (hold: home) | CYCLE 1 to 64 bars |
 | EF44 fader | ENERGY | WEIGHT | LIGHT | TENSION |
-| PBF4 pot | FEEL | GEAR | DRIFT | TRAIL |
+| PBF4 pot | FEEL | GEAR | DRIFT | SCALE |
 | PBF4 fader | TOUCH | HEAT | SPACE | MEMORY |
-| PBF4 button | STRIKE | CHOKE | BACK | KEEP |
+| PBF4 button | STRIKE | CHOKE | FALL | RISE |
 
 - **ENERGY** is the deepest level any voice may strike. Bottom: only the
   cycle's one. A third up: the bar. Two thirds: the beat, with a wide flat
@@ -237,16 +257,17 @@ the left: GROUND, KNOCK, SNAP, DUST. Sung on the right: DEEP, BED, LINE, HAZE.
   renames the nearest beat as the one without moving the grid. Out of a held
   CHOKE it restarts time exactly where your finger lands: that is the drop.
 - **CHOKE**, held: lifters up. Silence, the loops empty, the bodies are damped.
-- **KEEP**, held half a second: the world (every endless knob, the eight
-  tapes) is kept at the nearest of seven places along TRAIL. While you hold it
-  the world stands still, so you can turn TRAIL to choose the place. Faders
-  and pots are your hands and are never kept.
-- **TRAIL** walks between kept places. Noon is one of them. What you have
-  changed since rides along: a turned knob as an offset, and a take on its
-  strip. A strip takes another tape from the trail only where the world you
-  walk to holds a different tape for that voice than the one you left.
-- **BACK** drops whatever you have changed since the trail, knobs and takes.
-  BACK again restores it.
+- **SCALE** picks the scale built on ROOT's key: seven places, dark to bright,
+  Hijaz, Phrygian, Aeolian, Dorian (noon), Mixolydian, Ionian, Lydian. Each
+  is one note away from the one beside it.
+- **RISE** and **FALL** walk the chord up and down that scale, one degree a
+  press, past any degree a chord cannot stand on (the diminished one). What is
+  ringing is retuned where it rings. Both pressed together: home.
+- **SHADE** fills the chord in. Home is bare fifths. Right: triad, sixth,
+  seventh, add nine, with the third the scale gives that degree. Left: sus
+  two, sus four, seventh sus two, seventh sus four.
+- **RING**, per voice, is how long its body rings; its bottom tenth fades the
+  body out, and at the very bottom the tape and its echo are all there is.
 
 ## Tape
 

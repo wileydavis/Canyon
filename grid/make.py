@@ -49,7 +49,7 @@ ROLES = [
     {"index": 3, "key": "LEFT_EN16", "module": "EN16", "name": "left EN16", "place": (1, 0),
      "what": "GROUND, KNOCK, SNAP, DUST: TIME, RETURN, RING, PRESENCE"},
     {"index": 4, "key": "PBF4", "module": "PBF4", "name": "PBF4", "place": (1, 1),
-     "what": "FEEL, GEAR, DRIFT, TRAIL; TOUCH, HEAT, SPACE, MEMORY; STRIKE, CHOKE, BACK, KEEP"},
+     "what": "FEEL, GEAR, DRIFT, SCALE; TOUCH, HEAT, SPACE, MEMORY; STRIKE, CHOKE, FALL, RISE"},
     {"index": 5, "key": "RIGHT_EN16", "module": "EN16", "name": "right EN16", "place": (1, 2),
      "what": "DEEP, BED, LINE, HAZE: TIME, RETURN, RING, PRESENCE"},
 ]

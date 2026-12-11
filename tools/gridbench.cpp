@@ -135,6 +135,8 @@ int main() {
             }
             else if (what == "caught") { int r = 0, el = 0; std::istringstream rr(rest); rr >> r >> el; std::printf("val %d\n", host.caught(r, el) ? 1 : 0); }
             else if (what == "placeused") std::printf("val %d\n", e.placeUsed(std::atoi(rest.c_str())) ? 1 : 0);
+            else if (what == "scale") std::printf("val %d\n", e.scale());
+            else if (what == "degree") std::printf("val %d\n", e.degree());
             // where time is, for the lights: sixteenths past the cycle's one at the moment `at` (seconds), a sixteenth's length, the cycle, FEEL
             else if (what == "time") std::printf("val %.6f %.6f %.6f %d %.4f %d\n", shown.pos16, shown.at / fs + latency, shown.per16 / fs, shown.cycleTicks, (double)shown.value[globalParamId(GP_FEEL)], (int)shown.started);
             else if (what == "strikes") { std::printf("val"); for (int v = 0; v < kVoices; ++v) std::printf(" %u", shown.strikes[v]); std::printf("\n"); }

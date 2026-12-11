@@ -49,14 +49,16 @@ inline int findVoice(const std::string& name) {
 inline int findParam(const std::string& name) {
     std::string u = upper(name);
     for (auto& c : u) if (c == '.') c = ' ';
+    if (u == "TRAIL") u = "SCALE";              // (its name until v0.5)
     for (int id = 0; id < kNumParams; ++id) if (u == Engine::paramName(id)) return id;
     return -1;
 }
 
 inline int findButton(const std::string& name) {
-    static const char* n[BTN_COUNT] = {"STRIKE", "CHOKE", "BACK", "KEEP"};
+    static const char* n[BTN_COUNT] = {"STRIKE", "CHOKE", "FALL", "RISE"};
+    static const char* was[BTN_COUNT] = {"STRIKE", "CHOKE", "BACK", "KEEP"};      // (their names until v0.5)
     std::string u = upper(name);
-    for (int i = 0; i < BTN_COUNT; ++i) if (u == n[i]) return i;
+    for (int i = 0; i < BTN_COUNT; ++i) if (u == n[i] || u == was[i]) return i;
     return -1;
 }
 
@@ -249,6 +251,12 @@ inline const char* noteText(const Note& n, char* buf, size_t len) {
         case Note::KeepHold: std::snprintf(buf, len, "KEEP held - turn TRAIL to choose the place, let go to keep"); break;
         case Note::Back: std::snprintf(buf, len, "back to the trail (BACK again to undo)"); break;
         case Note::BackUndone: std::snprintf(buf, len, "wander restored"); break;
+        case Note::Chord: {
+            const Scale& sc = scaleAt((int)n.a);
+            if (n.voice == 0) std::snprintf(buf, len, "chord: %s, home (%s)", degreeName(sc, 0), sc.name);
+            else std::snprintf(buf, len, "chord: %s (%s)", degreeName(sc, n.voice), sc.name);
+            break;
+        }
         case Note::Started: std::snprintf(buf, len, "the pulse is running"); break;
         case Note::Struck: std::snprintf(buf, len, "this is the one"); break;
         case Note::Cycle: std::snprintf(buf, len, "cycle"); break;
