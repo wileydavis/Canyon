@@ -1,4 +1,4 @@
-// CANYON, the app - the desk (see Desk.h).
+// EchoT8pe (the instrument the rest of this repository calls Canyon) - the desk (see Desk.h).
 #include "Desk.h"
 #include "StageFeed.h"
 #include "BinaryData.h"
@@ -20,6 +20,12 @@ constexpr float kDisc = 19.5f * kKnob;          // the radius of its base, light
 constexpr float kCapW = 44.0f, kCapL = 58.0f;   // a fader's cap: across, and along its travel
 const juce::uint32 kPlateCol = 0xff232423, kCapCol = 0xff40413E, kRingCol = 0xffE9E6E2, kGlass = 0xff0B0C0B;
 const juce::Colour kInk (0xffDAD7D1), kSoft (0xff9C9A95), kRed (0xffFF2A1C), kAmber (0xffFF8C12), kGreen (0xff3BE04E), kBlue (0xff2F72FF);
+// The name plate, on the case's front at its left: where a maker's badge goes. It is SF-000's own badge (that face,
+// those letters, that white), which SF-000 wears on its top; this case has no room there, and has a front.
+// Its left edge is the left module's, above it. (The case is 139 units deep: the plate sits in its upper half, clear
+// of the light that comes up the sides from under it.)
+constexpr float kNameX = kX0, kNameBelow = 30.0f, kNameH = 40.0f, kNameLetters = 36.0f, kNamePad = 14.0f;
+const char* const kName = "EchoT8pe";
 
 juce::Typeface::Ptr face (bool semi)
 {
@@ -101,6 +107,21 @@ Desk::Desk (Player& p) : player (p)
     stage->onState = [this] { repaint(); };
     stage->attachTo (*this);
     stage->setHome (poseOf (viewNow), false);
+    {
+        // the name plate: its letters drawn once, finer than they will ever be seen, and handed to the stage
+        const juce::Font f (juce::FontOptions (juce::Typeface::createSystemTypefaceFor (BinaryData::BarlowSemiCondensedSemiBold_ttf, BinaryData::BarlowSemiCondensedSemiBold_ttfSize)).withHeight (kNameLetters));
+        nameW = std::ceil (juce::GlyphArrangement::getStringWidth (f, kName)) + 2.0f * kNamePad;
+        const float fine = 8.0f;
+        juce::Image art (juce::Image::ARGB, juce::roundToInt (nameW * fine), juce::roundToInt (kNameH * fine), true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (art);
+            g.addTransform (juce::AffineTransform::scale (fine));
+            g.setColour (juce::Colour (0xffF6F6F6));
+            g.setFont (f);
+            g.drawText (kName, juce::Rectangle<float> (0.0f, 0.0f, nameW, kNameH), juce::Justification::centred, false);
+        }
+        stage->setNamePlate (art, kNameX, nameW, kNameBelow, kNameH);
+    }
     {
         // the eight strips of tape keep the colours of what is printed on them in the outline looks too
         std::vector<juce::Rectangle<float>> strips;
@@ -603,7 +624,7 @@ void Desk::paint (juce::Graphics& g)
     {
         g.setColour (kInk);
         g.setFont (fontOf (false, 18.0f));
-        g.drawFittedText ("Canyon is playing, but the 3D desk could not start on this machine:\n" + stage->whyNot(), getLocalBounds().reduced (40), juce::Justification::centred, 4);
+        g.drawFittedText ("EchoT8pe is playing, but the 3D desk could not start on this machine:\n" + stage->whyNot(), getLocalBounds().reduced (40), juce::Justification::centred, 4);
     }
 }
 
@@ -731,6 +752,13 @@ void Desk::filesDropped (const juce::StringArray& files, int x, int y)
 }
 
 // ------------------------------------------------------------------------------------------------ for the checks
+juce::Rectangle<float> Desk::namePlate() const { return { kNameX, kNameBelow, nameW, kNameH }; }
+juce::Point<float> Desk::namePlatePoint (float along, float down) const
+{
+    // (its face: Stage::kNameProud out from the case's front, which is kEdgeBottom inside the screen's units)
+    return stage->pointsOf (kNameX + along * nameW, Stage::kH - Stage::kEdgeBottom + Stage::kNameProud, -(kNameBelow + down * kNameH));
+}
+
 juce::Point<float> Desk::pointOf (const juce::String& name, float setting) const
 {
     for (const auto& s : all)

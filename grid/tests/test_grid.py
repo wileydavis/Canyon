@@ -713,6 +713,69 @@ class Grid(unittest.TestCase):
             self.assertFalse(self.rig.mods[i].state().admitted)
         self.assertEqual(self.rig.get("in"), 4)
 
+    # ---- the wire between the modules and Canyon is not always clean (a busy Grid hands a frame over twice, or
+    #      late): nobody is refused for it
+    def busy_hands(self):
+        """A few seconds of hands on everything: knobs turned, faders and pots moved, a press."""
+        for k in range(60):
+            self.rig.do(lambda: self.rig.mods[LEFT_EN16].encoder(k % 16, 1))
+            self.rig.do(lambda: self.rig.mods[RIGHT_EN16].encoder((k * 5) % 16, -1))
+            self.rig.do(lambda: self.rig.mods[MIDDLE_EF44].encoder(k % 4, 1))
+            self.rig.do(lambda: self.rig.mods[LEFT_EF44].absolute(4 + k % 4, 20 + k))        # TAPE faders: plain controllers
+            self.rig.do(lambda: self.rig.mods[MIDDLE_EF44].absolute(4 + k % 4, 30 + k))
+            self.rig.do(lambda: self.rig.mods[PBF4].absolute(k % 8, 40 + k))
+            self.rig.run(50)
+        self.rig.do(lambda: self.rig.mods[PBF4].button(8, True))
+        self.rig.do(lambda: self.rig.mods[PBF4].button(8, False))
+        self.rig.run(3000)
+
+    def all_in(self, what):
+        said = self.rig.said()
+        self.assertEqual([s for s in said if "same profile" in s or "gone quiet" in s or "back in" in s], [], what)
+        self.assertEqual(self.rig.get("in"), 6, what)
+        for i, m in self.rig.mods.items():
+            self.assertTrue(m.state().admitted, "%s: module %d is out" % (what, i))
+            self.assertEqual(m.state().rejected, 0, "%s: module %d was refused" % (what, i))
+
+    def test_every_frame_heard_twice(self):
+        self.up()
+        self.rig.said()
+        welcomed = len([d for _, d in self.rig.host_out if d[5] == W.OPS["WELCOME"]])
+        self.rig.echo = True
+        ring = self.rig.get("param KNOCK RING")
+        self.rig.do(lambda: self.rig.mods[LEFT_EN16].encoder(9, 1))        # KNOCK RING, one detent
+        self.rig.run(300)
+        one = self.rig.get("param KNOCK RING") - ring
+        self.assertGreater(one, 0.0)
+        self.rig.echo = False
+        self.rig.run(1000)
+        self.rig.do(lambda: self.rig.mods[LEFT_EN16].encoder(9, 1))
+        self.rig.run(300)
+        self.assertAlmostEqual(self.rig.get("param KNOCK RING") - ring - one, one, places=5, msg="a detent heard twice was taken twice")
+        self.rig.echo = True
+        self.busy_hands()
+        self.all_in("every frame heard twice")
+        self.assertEqual(len([d for _, d in self.rig.host_out if d[5] == W.OPS["WELCOME"]]), welcomed, "a module was welcomed again")
+
+    def test_frames_heard_out_of_order(self):
+        self.up()
+        self.rig.said()
+        self.rig.late = True
+        self.busy_hands()
+        self.all_in("frames heard out of order")
+
+    def test_a_cold_start_on_a_rough_wire(self):
+        self.rig.echo = True
+        self.rig.late = True
+        self.stand()
+        self.rig.begin()
+        self.rig.power()
+        self.rig.run(2500)
+        self.assertEqual(self.rig.get("in"), 6)
+        self.rig.said()
+        self.busy_hands()
+        self.all_in("a cold start with every frame twice and some late")
+
 
 class GridSwapped(unittest.TestCase):
     def test_two_profiles_on_each_other_s_modules_are_pointed_out(self):

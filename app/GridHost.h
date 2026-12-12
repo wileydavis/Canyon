@@ -239,6 +239,10 @@ public:
     // what the light of an element was last told to be: (state, level), or (-1, -1)
     std::pair<int, int> fed(int role, int element) { std::lock_guard<std::mutex> g(m_); const Ctl& c = lease_[(size_t)role].ctl[(size_t)element]; return {c.fedState, c.fedLevel}; }
     long dropped() { std::lock_guard<std::mutex> g(m_); return dropped_; }
+    // What the wire has done, counted since the start: frames that would not decode; frames that came late or
+    // twice; frames of a session that is over (a module that has not yet heard it was let go, or welcomed anew).
+    struct Wire { long broken = 0, late = 0, otherSession = 0; };
+    Wire wire() { std::lock_guard<std::mutex> g(m_); return {dropped_, late_, otherSession_}; }
     // What an element's light is told to be now, whether or not its module is there to be told: (state, level).
     // (A screen that draws the modules shows the same lights. An EN16's are not told this way: see bar().)
     std::pair<int, int> light(int role, int element, double now) {
@@ -287,6 +291,12 @@ public:
     // that has changed at most once in kShapeGap; and all of it again now and then, in case a frame was lost.
     static constexpr double kClockLead = 0.030, kShapeGap = 0.060, kShapeAgain = 4.0, kLookAgain = 15.0;
     static constexpr int kTimeFramesPerService = 2;
+    // A module is asked to say HELLO again at most once in kAskGap, and one that has just been welcomed is not
+    // welcomed again for a HELLO that comes within kHelloGap (it says HELLO once a second while it waits).
+    static constexpr double kAskGap = 0.9, kHelloGap = 0.3;
+    // A module that beats on without having come in ready (what it answered its WELCOME with was lost) is asked to
+    // begin again once it has had this long.
+    static constexpr double kReadyBy = 1.0;
 
 private:
     struct Ctl {
@@ -307,12 +317,28 @@ private:
     };
     struct Lease {
         bool held = false, ready = false, feedAll = false;
+        bool observed = false;          // it has said where its faders and pots stand
         bool tapePlain = false, strangerSaid = false;
-        int stale = 0;                  // frames that came with a number already used
+        int stale = 0;                  // heartbeats that came on another count (see take)
+        int staleSeq = -1;              //   the number of the last of them
         double staleAt = -1.0e9;
         int session = 0, pseq = -1, hseq = 0, page = 0, x = 0, y = 0, rot = 0;
         long long instance = 0;
         double heard = 0.0, fedAt = -1.0;
+        double welcomedAt = -1.0e9;     // when it was sent its WELCOME
+        // the last few frames taken from it: number, kind, a sum of what they said, when (see echo)
+        struct Taken { int seq = -1, op = 0; uint32_t sum = 0; double at = -1.0e9; };
+        std::array<Taken, 8> last{};
+        int lastAt = 0;
+        static uint32_t sumOf(const Frame& f) { uint32_t h = 2166136261u ^ (uint32_t)f.length; for (int i = 0; i < f.length; ++i) h = (h ^ f.payload[(size_t)i]) * 16777619u; return h; }
+        void taken(const Frame& f, double now) { last[(size_t)lastAt] = {f.seq, f.op, sumOf(f), now}; lastAt = (lastAt + 1) % (int)last.size(); }
+        bool took(int seq) const { for (const auto& t : last) if (t.seq == seq) return true; return false; }
+        // Is this frame one just taken, come again by another way round?
+        bool echo(const Frame& f, double now) const {
+            const uint32_t sum = sumOf(f);
+            for (const auto& t : last) if (t.seq == f.seq && t.op == f.op && t.sum == sum && now - t.at < 0.25) return true;
+            return false;
+        }
         std::array<Ctl, 16> ctl{};
         // the lights that keep time: what this module was last told, and when
         bool clockSent = false, clockRun = false;
@@ -330,6 +356,7 @@ private:
         return e >= 0 && e < (int)std::strlen(k) ? k[e] : 0;
     }
     static int elements(int r) { return (int)std::strlen(kKinds[(int)kRoleTable[r].module]); }
+    static std::array<double, kRoles> filled(double v) { std::array<double, kRoles> a; a.fill(v); return a; }
     static bool isTape(int id) { return id >= 0 && id < kVoices * VP_COUNT && (id % VP_COUNT) == VP_TAPE; }
     int heldCount() const { int n = 0; for (const auto& L : lease_) n += L.held ? 1 : 0; return n; }
     void tell(const std::string& line) { if (say) say(line); }
@@ -363,55 +390,95 @@ private:
         if (f.op >= 64 || f.role < 0 || f.role >= kRoles) return;      // a host's frame, heard back; or no such module
         const int r = f.role;
         Lease& L = lease_[(size_t)r];
-        // a module still beating in a session this Canyon does not know (Canyon was restarted): asked to say HELLO now
-        if (!L.held && f.op == opBeat && f.session != 0) { reply(r, opResync, {}, 0, 0); return; }
-        if (!L.held || f.session != L.session) return;                 // another session's: stale
+        // a module still beating in a session this Canyon does not know (Canyon was restarted): asked to say HELLO now.
+        // (Asked once, and again only if it is still beating a little later: it answers each asking with a HELLO, and
+        // a module made to answer a run of them at once overruns what it can send.)
+        if (!L.held && f.op == opBeat && f.session != 0) {
+            if (now - askedAt_[(size_t)r] >= kAskGap) { askedAt_[(size_t)r] = now; reply(r, opResync, {}, 0, 0); }
+            return;
+        }
+        if (!L.held || f.session != L.session) { ++otherSession_; return; }     // another session's: stale
         if (L.pseq >= 0) {
             const int d = (f.seq - L.pseq) & 16383;
             if (d == 0 || d >= kSeqWindow) {                           // old, or said twice
-                // One module never says a number twice. Two that were both let in on one profile (the second was
-                // loaded while Canyon ran) each count for themselves, and collide all the time.
-                if (now - L.staleAt > 6.0) { L.staleAt = now; L.stale = 0; }
-                if (++L.stale >= 4) twice(r, nullptr, now);
+                // A frame that comes late, or comes twice, is the wire's doing: a busy Grid drops a message on one
+                // way round and it arrives by another, after the one that followed it. It is left out, as SF-000
+                // leaves it out, and nothing is held against the module. (Until 0.7 four of these in six seconds
+                // were taken for a second module on the same profile, and the module was refused for three seconds:
+                // a hand busy on a control could bring that about by itself.)
+                ++late_;
+                // (The two frames a module comes in with are taken whenever they come, once: it answers its WELCOME
+                // with both at once, and on a busy Grid its next frame can reach Canyon before them.)
+                if (f.op == opObserve && !L.observed) { L.heard = now; observed(r, f, now); return; }
+                if (f.op == opReady && !L.ready) { L.heard = now; nowReady(r, now); return; }
+                // Only heartbeats are evidence of a second module. Two that were both let in on one profile (the
+                // second was loaded while Canyon ran) each count for themselves, so one of the two is behind in
+                // every heartbeat it sends, twice a second, for as long as it is there. Its numbers are another
+                // count's: far behind this one's, or numbers this one has used already. A heartbeat of this module's
+                // own that is only late carries a number that was passed over, just behind; and the echo of one
+                // just taken is the same number and the same bytes a moment later. Neither of those counts.
+                if (f.op == opBeat && !L.echo(f, now)) {
+                    const int behind = (L.pseq - f.seq) & 16383;
+                    if ((behind > (int)L.last.size() || L.took(f.seq)) && f.seq != L.staleSeq) {
+                        L.staleSeq = f.seq;
+                        if (now - L.staleAt > 6.0) { L.staleAt = now; L.stale = 0; }
+                        if (++L.stale >= 6) twice(r, nullptr, now);
+                    }
+                }
                 return;
             }
         }
         L.pseq = f.seq;
         L.heard = now;
+        L.taken(f, now);
         switch (f.op) {
-            case opObserve: {
-                const int n = f.length > 0 ? p[0] : 0;
-                if (f.length != 1 + 2 * n) return;
-                for (int i = 0; i < n; ++i) {
-                    const int e = p[(size_t)(1 + 2 * i)], v = p[(size_t)(2 + 2 * i)];
-                    if (e >= elements(r)) continue;
-                    const char k = kindOf(r, e);
-                    if (k == 'f' || k == 'p') stands(r, e, v, now);
-                    // (a press held as the module came in was never passed on as a press: its let-go will find
-                    // nothing down and be dropped, so it does nothing either)
-                }
-                return;
-            }
-            case opReady:
-                if (!L.ready) {
-                    L.ready = true;
-                    L.feedAll = true;
-                    twiceSaid_[(size_t)r] = false;
-                    joined_.push_back(r);
-                    joinedAt_ = now;
-                    sf000Said_ = false;
-                    places();
-                }
-                return;
+            case opObserve: observed(r, f, now); return;
+            case opReady: nowReady(r, now); return;
             case opInput:
                 if (L.ready && f.length == 3 && p[0] == r) input(r, p[1], p[2], now);
                 return;
             case opBeat:
                 L.hseq = (L.hseq + 1) & 16383;
                 reply(r, opAck, {}, L.session, L.hseq);
+                if (!L.ready) {
+                    // It beats in the session it was welcomed to: it has its WELCOME, answered it, and takes itself
+                    // for in. What it answered with did not all arrive. Its READY alone lost: it is in. Where its
+                    // faders stand lost as well: it is asked to begin again (it would never say so by itself, and
+                    // would sit there beating, lit by nothing and heard by nobody).
+                    if (L.observed) nowReady(r, now);
+                    else if (now - L.welcomedAt > kReadyBy && now - askedAt_[(size_t)r] >= kAskGap) { askedAt_[(size_t)r] = now; reply(r, opResync, {}, 0, 0); }
+                }
                 return;
             default: return;
         }
+    }
+
+    // Where a module's faders and pots stand as it comes in (its OBSERVE).
+    void observed(int r, const Frame& f, double now) {
+        const auto& p = f.payload;
+        const int n = f.length > 0 ? p[0] : 0;
+        if (f.length != 1 + 2 * n) return;
+        lease_[(size_t)r].observed = true;
+        for (int i = 0; i < n; ++i) {
+            const int e = p[(size_t)(1 + 2 * i)], v = p[(size_t)(2 + 2 * i)];
+            if (e >= elements(r)) continue;
+            const char k = kindOf(r, e);
+            if (k == 'f' || k == 'p') stands(r, e, v, now);
+            // (a press held as the module came in was never passed on as a press: its let-go will find
+            // nothing down and be dropped, so it does nothing either)
+        }
+    }
+    // A module is in: its controls are live and its lights are Canyon's to set (its READY; or see opBeat).
+    void nowReady(int r, double now) {
+        Lease& L = lease_[(size_t)r];
+        if (L.ready) return;
+        L.ready = true;
+        L.feedAll = true;
+        twiceSaid_[(size_t)r] = false;
+        joined_.push_back(r);
+        joinedAt_ = now;
+        sf000Said_ = false;
+        places();
     }
 
     void hello(const Frame& f, double now) {
@@ -453,8 +520,13 @@ private:
         else if (place == H.place[1]) H.at[1] = now;
         else { const int k = H.at[0] <= H.at[1] ? 0 : 1; H.place[k] = place; H.at[k] = now; }
         if (H.place[0] >= 0 && H.place[1] >= 0 && now - std::min(H.at[0], H.at[1]) < 3.0) { twice(r, p.data(), now); return; }
+        // The same module saying HELLO again while its WELCOME is still on the way (it was asked twice, or said it
+        // twice): the WELCOME it has coming stands. Another would void that one and have it say everything again.
+        // (One that never got its WELCOME says HELLO again a second later, and is welcomed then.)
+        if (L.held && !L.ready && L.instance == inst && now - L.welcomedAt < kHelloGap) return;
         if (L.held) letGo(r, now);          // the same module again (a new page, a restart): what it held is let go
         L = Lease();
+        L.welcomedAt = now;
         L.held = true; L.instance = inst; L.page = p[11]; L.rot = p[12] & 3; L.tapePlain = (p[12] & kHelloTapePlain) != 0;
         L.x = x; L.y = y;
         L.pseq = f.seq; L.heard = now;
@@ -987,10 +1059,11 @@ private:
     std::vector<int> joined_;
     double joinedAt_ = 0.0;
     std::array<bool, kRoles> mismatchSaid_{}, hashSaid_{}, framesSaid_{}, twiceSaid_{};
+    std::array<double, kRoles> askedAt_ = filled(-1.0e9);       // when each was last asked to say HELLO again
     std::array<Heard, kRoles> heard_{};
     std::array<int, kRoles> placeSaid_{};
     bool versionSaid_ = false, sf000Said_ = false, stopping_ = false, everAll_ = false;
-    long dropped_ = 0;
+    long dropped_ = 0, late_ = 0, otherSession_ = 0;
     std::mt19937 rng_;
 };
 

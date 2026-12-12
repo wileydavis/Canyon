@@ -1,7 +1,7 @@
 #pragma once
-// CANYON, the app - the player: the engine with a sound card, the Grid and a clock on it. It is the command-line
-// Canyon's own engine, Grid host, feed, recorder and time map (../engine, ../app), driven through JUCE's audio and
-// MIDI instead of miniaudio's and RtMidi's, so that it lives in an app with a window.
+// EchoT8pe, the app (the instrument the rest of this repository calls Canyon) - the player: the engine with a sound
+// card, the Grid and a clock on it. It is the command-line Canyon's own engine, Grid host, feed, recorder and time
+// map (../engine, ../app), driven through JUCE's audio and MIDI instead of miniaudio's and RtMidi's.
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <atomic>
@@ -33,8 +33,13 @@ public:
     grid::Host host { surface };
     juce::AudioDeviceManager devices;
 
-    // A line worth a human's eye (what the terminal Canyon prints). Called on the message thread.
+    // A line for the foot of the window: the answer to something the player did at the screen, or something that
+    // needs doing. Called on the message thread. (It is written to the log as well.)
     std::function<void (const juce::String&)> onLine;
+    // A line for the log alone: what the terminal Canyon prints as it goes (the engine's notes, the Grid host's
+    // remarks, what is passing to and from the Grid). Nothing a hand on a control brings about is said anywhere
+    // else. Called from any thread.
+    std::function<void (const juce::String&)> onLog;
 
     Player() = default;
     ~Player() override { stop(); }
@@ -47,8 +52,16 @@ public:
         return juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (".canyon");
        #endif
     }
-    static juce::File setsDir()      { return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Canyon/Sets"); }
-    static juce::File sessionsDir()  { return juce::File::getSpecialLocation (juce::File::userMusicDirectory).getChildFile ("Canyon/Sessions"); }
+    // Sets and recordings live in Music/EchoT8pe. (A Music/Canyon folder from before the name is used where it
+    // is, as long as there is no Music/EchoT8pe: nothing of the player's is moved. Rename it and it is found.)
+    static juce::File musicDir()
+    {
+        const juce::File music = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+        const juce::File now = music.getChildFile ("EchoT8pe"), before = music.getChildFile ("Canyon");
+        return (! now.isDirectory() && before.isDirectory()) ? before : now;
+    }
+    static juce::File setsDir()      { return musicDir().getChildFile ("Sets"); }
+    static juce::File sessionsDir()  { return musicDir().getChildFile ("Sessions"); }
 
     double sampleRate() const { return fs; }
     bool running() const { return started.load(); }
@@ -103,13 +116,16 @@ public:
         sessionSaid = had ? "the last session, where you stopped" : "the starter sounds";
         timeMap.reset (fs);
         if (withSound) feed.start (&engine); else feed.attach (&engine);
-        host.control = [this] (const ControlEvent& ev) { engine.control (ev); };
-        host.say = [this] (const std::string& s) { said ("hands: " + juce::String (s)); };
+        // (the engine takes control from one writer at a time, and here three threads write: the Grid's, the window's
+        // and the timer's. Each takes ctlLock first, as the command-line Canyon's writers take theirs.)
+        host.control = [this] (const ControlEvent& ev) { const std::lock_guard<std::mutex> g (ctlLock); engine.control (ev); };
+        // (the host speaks from the Grid's own threads, with its lock held: what it says is kept, and read out by the timer)
+        host.say = [this] (const std::string& s) { const std::lock_guard<std::mutex> g (heardLock); heardFromHost.push_back (juce::String (juce::CharPointer_UTF8 (s.c_str()))); };
         started = true;
         if (withSound)
         {
             devices.addAudioCallback (this);
-            lastSnap = lastPorts = now();
+            lastSnap = lastPorts = lastCount = lastBase = now();
             openGrid();
             gridStop = false;
             gridThread = std::thread ([this] { gridLoop(); });
@@ -136,9 +152,7 @@ public:
             host.service (now(), nullptr, out);
             sendToGrid (out);
         }
-        for (auto& in : midiIns) in->stop();
-        midiIns.clear();
-        gridOut.reset();
+        closeGrid();
         devices.removeAudioCallback (this);
         devices.closeAudioDevice();
         feed.stop();
@@ -148,12 +162,13 @@ public:
     // ---- the hand on the screen: the same events a module would send
     void turn (int paramId, float detents)
     {
+        const std::lock_guard<std::mutex> g (ctlLock);
         if (Engine::paramIsStepped (paramId)) { const int n = (int) std::lround (std::abs (detents)); for (int i = 0; i < n; ++i) engine.encoderTicks (paramId, detents > 0 ? 1.0f : -1.0f, now()); }
         else engine.encoderTicks (paramId, detents * 127.0f / 80.0f, now());
     }
-    void push (int paramId, bool down)   { engine.encoderPush (paramId, down, now()); }
-    void move (int paramId, float v01)   { engine.setAbs (paramId, juce::jlimit (0.0f, 1.0f, v01), now()); }
-    void press (int button, bool down)   { engine.button (button, down, now()); }
+    void push (int paramId, bool down)   { const std::lock_guard<std::mutex> g (ctlLock); engine.encoderPush (paramId, down, now()); }
+    void move (int paramId, float v01)   { const std::lock_guard<std::mutex> g (ctlLock); engine.setAbs (paramId, juce::jlimit (0.0f, 1.0f, v01), now()); }
+    void press (int button, bool down)   { const std::lock_guard<std::mutex> g (ctlLock); engine.button (button, down, now()); }
 
     // ---- sets
     // Lay a folder's sounds on the strips, off the message thread; onLine says what went where.
@@ -170,7 +185,7 @@ public:
                 std::vector<std::string> lines;
                 const int n = loadSet (engine, path, fs, lines, true);
                 juce::String all = n > 0 ? "set \"" + name + "\": " + juce::String (n) + (n == 1 ? " strip" : " strips") + " laid on" : "set \"" + name + "\": no sound files found in it";
-                for (const auto& l : lines) juce::Logger::writeToLog (juce::String (l));
+                for (const auto& l : lines) logged (juce::String (juce::CharPointer_UTF8 (l.c_str())));
                 juce::MessageManager::callAsync ([this, all] { said (all); });
             }
             --busy;
@@ -220,21 +235,24 @@ public:
     }
 
     // ---- the session on tape (PULSE held asks for it; so can the app)
-    void toggleRecording()
+    // atTheScreen: asked for from the window (its answer goes to the foot of it). Asked for by a hand on the Grid,
+    // the Grid's own lights answer, and the line goes to the log; unless it could not be done.
+    void toggleRecording (bool atTheScreen = true)
     {
+        auto answer = [this, atTheScreen] (const juce::String& line) { if (atTheScreen) said (line); else logged (line); };
         if (recorder.recording())
         {
             const double secs = recorder.stop();
             engine.sessionRecording (false);
-            said ("recording stopped: " + juce::String (secs, 1) + " s in " + sessionsDir().getFullPathName());
+            answer ("recording stopped: " + juce::String (secs, 1) + " s in " + sessionsDir().getFullPathName());
         }
         else
         {
             sessionsDir().createDirectory();
             std::string why;
-            if (recorder.start (sessionsDir().getFullPathName().toStdString(), "canyon " + Recorder::stamp(), (int) std::lround (fs), &why))
-            { engine.sessionRecording (true); said ("recording the session to " + sessionsDir().getFullPathName()); }
-            else said ("cannot record: " + juce::String (why));
+            if (recorder.start (sessionsDir().getFullPathName().toStdString(), "echot8pe " + Recorder::stamp(), (int) std::lround (fs), &why))
+            { engine.sessionRecording (true); answer ("recording the session to " + sessionsDir().getFullPathName()); }
+            else said ("cannot record: " + juce::String (juce::CharPointer_UTF8 (why.c_str())));
         }
     }
 
@@ -248,34 +266,87 @@ public:
             const int n = (int) std::min<long long> (64, left);
             engine.process (in, l, r, n);
             samples += n; left -= n;
-            if (samples % 256 < 64) { feed.pump(); std::vector<grid::Host::Bytes> out; Shown s; const bool have = feed.latest (s); host.service (now(), have ? &s : nullptr, out); }
+            if (samples % 256 < 64) { feed.pump(); std::vector<grid::Host::Bytes> out; Shown s; const bool have = feed.latest (s); host.service (now(), have ? &s : nullptr, out); sendToGrid (out); }
         }
         feed.pump();
     }
 
     double now() const { return juce::Time::getMillisecondCounterHiRes() * 0.001; }
     juce::String sessionLine() const { return sessionSaid; }
-    // Open (again) whatever looks like the Grid. Called at the start and from SETUP.
+    // Which of these MIDI inputs is the Grid: the first with "Grid" in its name (else "Intech") that is there in both
+    // directions under one name, as a module on a cable is; failing that, the first with the name at all. -1: none.
+    static int pickGridIn (const juce::StringArray& ins, const juce::StringArray& outs)
+    {
+        for (int pass = 0; pass < 2; ++pass)
+            for (const char* want : { "grid", "intech" })
+                for (int i = 0; i < ins.size(); ++i)
+                    if (ins[i].containsIgnoreCase (want) && (pass == 1 || outs.contains (ins[i]))) return i;
+        return -1;
+    }
+    // ...and where it is answered: the output of the same name; failing that, the first with the name at all.
+    static int pickGridOut (const juce::StringArray& outs, const juce::String& inName)
+    {
+        if (const int i = outs.indexOf (inName); i >= 0) return i;
+        for (const char* want : { "grid", "intech" })
+            for (int i = 0; i < outs.size(); ++i)
+                if (outs[i].containsIgnoreCase (want)) return i;
+        return -1;
+    }
+
+    // Open (again) the Grid: one MIDI input, and the one output that answers it. Called at the start, from Setup,
+    // and when a Grid is plugged in. (One port each way, as the command-line Canyon opens. Every input that looked
+    // like a Grid used to be opened: two that carry the same modules hand every frame over twice.)
     void openGrid()
+    {
+        closeGrid();
+        const auto ins = juce::MidiInput::getAvailableDevices();
+        const auto outs = juce::MidiOutput::getAvailableDevices();
+        juce::StringArray inNames, outNames;
+        portsTried.clear();
+        for (const auto& d : ins) { inNames.add (d.name); portsTried += d.identifier + "\n"; }
+        for (const auto& d : outs) outNames.add (d.name);
+        logged ("MIDI in: " + (inNames.isEmpty() ? juce::String ("none") : inNames.joinIntoString (", ")) + "   |   MIDI out: " + (outNames.isEmpty() ? juce::String ("none") : outNames.joinIntoString (", ")));
+        const int in = pickGridIn (inNames, outNames);
+        if (in < 0) { gridSaid = "no Grid found (plug it in; or Setup > Find the Grid)"; logged (gridSaid); return; }
+        if (auto opened = juce::MidiInput::openDevice (ins[in].identifier, this))
+        {
+            opened->start();
+            midiIns.push_back (std::move (opened));
+            gridInId = ins[in].identifier;
+        }
+        else { gridSaid = "Grid: " + ins[in].name + " is there but could not be opened"; logged (gridSaid); return; }
+        const int out = pickGridOut (outNames, ins[in].name);
+        if (out >= 0)
+        {
+            const std::lock_guard<std::mutex> g (outLock);
+            gridOut = juce::MidiOutput::openDevice (outs[out].identifier);
+        }
+        gridSaid = "Grid: " + ins[in].name + (gridOut == nullptr ? juce::String (" (no way to answer it: no MIDI output of that name)")
+                                              : out >= 0 && outs[out].name != ins[in].name ? " (answered on " + outs[out].name + ")" : juce::String());
+        logged (gridSaid);
+        if (started.load()) host.begin (now());
+    }
+    void closeGrid()
     {
         for (auto& in : midiIns) in->stop();
         midiIns.clear();
-        { const std::lock_guard<std::mutex> g (outLock); gridOut.reset(); }
+        gridInId.clear();
+        const std::lock_guard<std::mutex> g (outLock);
+        gridOut.reset();
+    }
+
+    // Is the command-line Canyon (or an app from before the name) running as well? Two of them answer the same
+    // Grid, each taking the modules from the other every few seconds. Empty, or what was found. (Any thread.)
+    static juce::String otherCanyon()
+    {
         juce::StringArray found;
-        auto like = [] (const juce::String& n) { return n.containsIgnoreCase ("grid") || n.containsIgnoreCase ("intech"); };
-        for (const auto& d : juce::MidiInput::getAvailableDevices())
-            if (like (d.name))
-                if (auto in = juce::MidiInput::openDevice (d.identifier, this)) { in->start(); midiIns.push_back (std::move (in)); found.addIfNotAlreadyThere (d.name); }
-        for (const auto& d : juce::MidiOutput::getAvailableDevices())
-            if (like (d.name))
-            {
-                const std::lock_guard<std::mutex> g (outLock);
-                if (gridOut == nullptr) gridOut = juce::MidiOutput::openDevice (d.identifier);
-            }
-        gridsSeen = found.size();
-        gridSaid = found.isEmpty() ? "no Grid found (plug it in; or Setup > Find the Grid)"
-                                   : "Grid: " + found.joinIntoString (", ") + (gridOut != nullptr ? "" : " (no way to answer it: no MIDI output of that name)");
-        if (started.load()) host.begin (now());
+        for (const char* name : { "canyon", "Canyon" })
+        {
+            juce::ChildProcess look;
+            if (look.start (juce::StringArray { "pgrep", "-x", name }, juce::ChildProcess::wantStdOut) && look.readAllProcessOutput().trim().isNotEmpty())
+                found.add (juce::String (name) == "canyon" ? "the command-line Canyon" : "an older Canyon app");
+        }
+        return found.joinIntoString (" and ");
     }
 
 private:
@@ -315,7 +386,7 @@ private:
             deviceSaid = d->getName() + ", " + juce::String (d->getCurrentSampleRate() / 1000.0, 1) + " kHz, buffer " + juce::String (d->getCurrentBufferSizeSamples())
                        + " (" + juce::String (latency * 1000.0, 1) + " ms to the ear)";
             if (std::abs (d->getCurrentSampleRate() - fs) > 1.0)
-                deviceSaid += ". Canyon was started at " + juce::String (fs / 1000.0, 1) + " kHz: quit and open it again to play at the card's new rate";
+                deviceSaid += ". EchoT8pe was started at " + juce::String (fs / 1000.0, 1) + " kHz: quit and open it again to play at the card's new rate";
         }
         else deviceSaid = "no sound card";
     }
@@ -323,14 +394,54 @@ private:
     // ---- the Grid
     void handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& m) override
     {
-        if (m.isSysEx()) host.receive (m.getRawData(), (size_t) m.getRawDataSize(), now());
-        else if (m.isController()) host.plain (m.getChannel() - 1, m.getControllerNumber(), m.getControllerValue(), now());
+        if (m.isSysEx())
+        {
+            const auto* d = m.getRawData();
+            const int n = m.getRawDataSize();
+            if (n > 6 && d[1] == 0x7D && d[2] == 0x43 && d[3] == 0x59 && d[5] < 8) ++cameIn[d[5]];        // (Canyon's own frames, by kind)
+            bytesIn += n;
+            host.receive (d, (size_t) n, now());
+        }
+        else if (m.isController()) { ++cameIn[0]; bytesIn += 3; host.plain (m.getChannel() - 1, m.getControllerNumber(), m.getControllerValue(), now()); }
     }
     void sendToGrid (const std::vector<grid::Host::Bytes>& out)
     {
         const std::lock_guard<std::mutex> g (outLock);
-        if (gridOut == nullptr) return;
-        for (const auto& b : out) gridOut->sendMessageNow (juce::MidiMessage (b.data(), (int) b.size()));
+        for (const auto& b : out)
+        {
+            if (b.size() > 6 && b[5] >= 64 && b[5] < 80) ++wentOut[b[5] - 64];
+            bytesOut += (int) b.size();
+            if (gridOut != nullptr) gridOut->sendMessageNow (juce::MidiMessage (b.data(), (int) b.size()));
+            if (gridTap) gridTap (b);
+        }
+    }
+    // What passed in the last while, as a line; and into the log when it is more than the Grid should be carrying,
+    // when modules were coming and going, and once a minute anyway.
+    void countTraffic (double t)
+    {
+        const double span = std::max (1.0, t - lastCount);
+        lastCount = t;
+        int o[16], i[8], oAll = 0, iAll = 0;
+        for (int k = 0; k < 16; ++k) { o[k] = wentOut[k].exchange (0); oAll += o[k]; }
+        for (int k = 0; k < 8; ++k) { i[k] = cameIn[k].exchange (0); iAll += i[k]; }
+        const int bo = bytesOut.exchange (0), bi = bytesIn.exchange (0);
+        if (oAll + iAll == 0) { trafficSaid.clear(); return; }       // (no Grid, or one on another page: nothing to say)
+        auto per = [span] (int n) { return juce::String ((double) n / span, 1); };
+        // out: 65 WELCOME 66 REJECT 67 lights 68 ACK 69 RESYNC 70 CLOCK 71 STEPS 72 GRID 73 LOOK; in: 1 HELLO 2 OBSERVE 3 READY 4 INPUT 5 BEAT, 0 plain controllers
+        trafficSaid = "Grid, per second: out " + per (oAll) + " frames, " + per (bo) + " bytes (answers " + per (o[4]) + ", clock " + per (o[6]) + ", lights " + per (o[3]) + ", bars " + per (o[7] + o[8])
+                    + ", welcomes " + per (o[1]) + ", come-agains " + per (o[5]) + ", refusals " + per (o[2]) + ")   in " + per (iAll) + ", " + per (bi) + " bytes (beats " + per (i[5]) + ", turns and presses " + per (i[4])
+                    + ", tape faders " + per (i[0]) + ", hellos " + per (i[1]) + ")   modules in: " + juce::String (host.modulesIn()) + " of 6";
+        // (and what the wire did to it: frames that would not decode, frames that came late or twice, frames of a session that is over)
+        const auto w = host.wire();
+        const long broken = w.broken - wireWas.broken, late = w.late - wireWas.late, over = w.otherSession - wireWas.otherSession;
+        wireWas = w;
+        if (broken + late + over > 0) trafficSaid += "   wire: " + juce::String (broken) + " broken, " + juce::String (late) + " late or twice, " + juce::String (over) + " of a session that is over";
+        const bool restless = o[1] + o[2] + o[5] + i[1] > 0, heavy = (double) (oAll + iAll) / span > 120.0, rough = broken + late + over > 0;
+        if (restless || heavy || rough || t - lastBase > 60.0)
+        {
+            lastBase = t;
+            logged (trafficSaid + (heavy ? "   <- more than the Grid carries well" : "") + (restless ? "   <- modules coming or going" : "") + (rough ? "   <- the wire is losing or shuffling frames" : ""));
+        }
     }
     void gridLoop()
     {
@@ -362,28 +473,66 @@ private:
     {
         // the session is written every twenty seconds, so a crash or a pulled plug costs little
         const double t = now();
-        if (t - lastSnap > 20.0) { lastSnap = t; engine.requestSnapshot(); }
-        // a Grid plugged in, or pulled, while Canyon runs: found, or let go, without a word of sound
+        if (t - lastSnap > 20.0) { lastSnap = t; const std::lock_guard<std::mutex> g (ctlLock); engine.requestSnapshot(); }
+        // a Grid plugged in, or pulled, while it runs: found, or let go, without a word of sound. (Opened again only
+        // when the port it has is no longer there, or when it has none and one has appeared: never on a count.)
         if (t - lastPorts > 2.0)
         {
             lastPorts = t;
-            int there = 0;
-            for (const auto& d : juce::MidiInput::getAvailableDevices()) if (d.name.containsIgnoreCase ("grid") || d.name.containsIgnoreCase ("intech")) ++there;
-            if (there != gridsSeen) { gridsSeen = there; openGrid(); said (gridSaid); }
+            bool mine = false, any = false;
+            juce::String ports;
+            for (const auto& d : juce::MidiInput::getAvailableDevices())
+            {
+                if (gridInId.isNotEmpty() && d.identifier == gridInId) mine = true;
+                if (d.name.containsIgnoreCase ("grid") || d.name.containsIgnoreCase ("intech")) any = true;
+                ports += d.identifier + "\n";
+            }
+            if (gridInId.isNotEmpty() && ! mine) { closeGrid(); portsTried.clear(); gridSaid = "the Grid has gone (unplugged?). EchoT8pe plays on"; said (gridSaid); }
+            // (one that is there and would not open is tried again when the ports change, not every two seconds)
+            else if (gridInId.isEmpty() && any && ports != portsTried) { openGrid(); said (gridSaid); }
         }
+        if (t - lastCount >= 10.0) countTraffic (t);
+        passOn();
+    }
+
+public:
+    // What the Grid host and the engine have had to say since last asked: into the log. (The message thread: the
+    // timer, twenty times a second; the checks, which have no timer, by hand.)
+    void passOn()
+    {
+        // the host: to the foot of the window only if it is something to be done
+        {
+            std::vector<juce::String> lines;
+            { const std::lock_guard<std::mutex> g (heardLock); lines.swap (heardFromHost); }
+            for (const auto& l : lines)
+            {
+                // (the ones that say a profile is wrong, missing, doubled or on the wrong module: those need a hand)
+                const bool toDo = l.containsIgnoreCase ("load the profiles") || l.containsIgnoreCase ("load grid/profiles") || l.contains ("same profile")
+                               || l.contains ("wrong profile") || l.startsWith ("check:");
+                if (toDo) said ("Grid: " + l.replace ("this Canyon", "this EchoT8pe")); else logged (l.startsWith ("hands:") || l.startsWith ("  ") ? l : "hands: " + l);
+            }
+        }
+        // what the engine had to say: into the log (a take, a mute, a chord: none of it needs reading while playing)
         Note n;
         char text[200];
         while (engine.popNote (n))
         {
             if (n.kind == Note::Cycle) continue;
-            if (n.kind == Note::SessionAsk) { toggleRecording(); continue; }
-            said (noteText (n, text, sizeof text));
+            if (n.kind == Note::SessionAsk) { toggleRecording (false); continue; }
+            logged (juce::String (juce::CharPointer_UTF8 (noteText (n, text, sizeof text))));
         }
     }
-    void said (const juce::String& line) { if (onLine) onLine (line); }
+    // For the checks: a message from the Grid, as its port would hand it over; every frame that goes to the Grid,
+    // as it goes; and the count of what has passed, now.
+    void fromGrid (const juce::MidiMessage& m) { handleIncomingMidiMessage (nullptr, m); }
+    std::function<void (const grid::Host::Bytes&)> gridTap;
+    juce::String countNow() { countTraffic (lastCount + 10.0); return trafficSaid; }
 
-public:
     std::atomic<double> lightOffsetMs { 0.0 };      // the Grid's lights against the sound (as --light-offset)
+
+private:
+    void said (const juce::String& line) { if (onLog) onLog (line); if (onLine) onLine (line); }
+    void logged (const juce::String& line) { if (onLog) onLog (line); }
 
 private:
     juce::File data;
@@ -395,11 +544,16 @@ private:
     std::thread gridThread;
     std::vector<std::unique_ptr<juce::MidiInput>> midiIns;
     std::unique_ptr<juce::MidiOutput> gridOut;
-    std::mutex outLock, setLock;
+    std::mutex outLock, setLock, heardLock, ctlLock;
+    std::vector<juce::String> heardFromHost;
+    juce::String gridInId, trafficSaid;
+    juce::String portsTried;                // the MIDI inputs there were when the Grid was last looked for
+    std::atomic<int> wentOut[16] {}, cameIn[8] {}, bytesOut { 0 }, bytesIn { 0 };
+    double lastCount = 0.0, lastBase = 0.0;
+    grid::Host::Wire wireWas;
     std::atomic<int> busy { 0 };            // sets being laid on or written out, off the message thread
     juce::String deviceSaid, gridSaid, sessionSaid;
     double lastSnap = 0.0, lastPorts = 0.0;
-    int gridsSeen = 0;
 };
 
 } // namespace canyon

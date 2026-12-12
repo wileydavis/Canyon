@@ -543,6 +543,113 @@ inline int gridCheck(int* count = nullptr, bool quiet = false) {
             check(!N.host.plain(kTapeChannel, kTapeCc, 64, N.now()), "a plain TAPE message was taken with no module in");
         }
 
+        // ---- Canyon never makes a module say more at once than it can ----
+        // (A module answers each asking with a HELLO and each WELCOME with two frames, and its output holds five or
+        // so. Asked or welcomed in a run, it overruns: the Grid Editor's debugger shows that as #stdoFull.)
+        {
+            // one that beats on in a session Canyon does not know, and is not heard to say HELLO: asked once, and
+            // again only when it is still beating most of a second later; not at every beat
+            GridRig N;
+            Imagined m; m.at(4); m.session = 4242; m.admitted = m.ready = true;
+            std::vector<Host::Bytes> out;
+            auto asked = [&] { int n = 0; Frame g; for (const auto& b : out) if (decode(b.data(), b.size(), g) && g.op == opResync && g.role == 4) ++n; return n; };
+            const double t = 10.0;
+            for (int i = 0; i < 20; ++i) { const auto b = m.beat(); N.host.receive(b.data(), b.size(), t + 0.05 * i); }    // (a run of them arriving together)
+            N.host.service(t + 1.0, nullptr, out);
+            const int run = asked();
+            for (int i = 0; i < 4; ++i) { const auto b = m.beat(); N.host.receive(b.data(), b.size(), t + 1.5 + 0.5 * i); }
+            N.host.service(t + 3.5, nullptr, out);
+            check(run >= 1 && run <= 2 && asked() >= run + 2 && asked() <= run + 3, "a module beating in a session Canyon does not know was asked to say HELLO %d times in a second, and %d times in three and a half", run, asked());
+
+            // HELLO, and HELLO again before its WELCOME can have reached it: welcomed once, and let in on that
+            Imagined q; q.at(3);
+            out.clear();
+            { const auto b = q.hello(); N.host.receive(b.data(), b.size(), 20.0); }
+            { const auto b = q.hello(); N.host.receive(b.data(), b.size(), 20.01); }
+            { const auto b = q.hello(); N.host.receive(b.data(), b.size(), 20.02); }
+            N.host.service(20.03, nullptr, out);
+            int welcomes = 0;
+            Frame g;
+            for (const auto& b : out) if (decode(b.data(), b.size(), g) && g.op == opWelcome && g.role == 3) ++welcomes;
+            std::vector<Host::Bytes> back;
+            for (const auto& b : out) q.hear(b, back);
+            for (const auto& b : back) N.host.receive(b.data(), b.size(), 20.04);
+            check(welcomes == 1 && q.welcomes == 1 && N.host.in(3), "a module that said HELLO three times in a breath was welcomed %d times%s", welcomes, N.host.in(3) ? "" : ", and is not in");
+            // one whose WELCOME never reached it says HELLO again a second later (as the helper does), and is welcomed then
+            Imagined z; z.at(5);
+            out.clear();
+            { const auto b = z.hello(); N.host.receive(b.data(), b.size(), 30.0); }
+            { const auto b = z.hello(); N.host.receive(b.data(), b.size(), 31.0); }
+            N.host.service(31.01, nullptr, out);
+            welcomes = 0;
+            for (const auto& b : out) if (decode(b.data(), b.size(), g) && g.op == opWelcome && g.role == 5) ++welcomes;
+            check(welcomes == 2, "a module that said HELLO again a second later, its WELCOME lost, was welcomed %d times in all, not twice", welcomes);
+            // and one that is in, and says HELLO anew (its page was changed and changed back), is welcomed at once
+            back.clear(); out.clear();
+            { const auto b = q.hello(); N.host.receive(b.data(), b.size(), 20.1); }
+            N.host.service(20.11, nullptr, out);
+            welcomes = 0;
+            for (const auto& b : out) if (decode(b.data(), b.size(), g) && g.op == opWelcome && g.role == 3) ++welcomes;
+            check(welcomes == 1, "a module that is in and says HELLO anew was not welcomed again at once (%d)", welcomes);
+        }
+
+        // ---- frames that come late, or twice, are the wire's doing: left out, and the module is not refused for them ----
+        {
+            GridRig N;
+            N.host.begin(N.now());
+            N.helloAll(); N.run(0.6);
+            check(N.host.modulesIn() == kRoles, "the six did not come in (%d)", N.host.modulesIn());
+            const Control* ring = N.ctl("KNOCK RING");
+            Imagined& m = N.mod[3];
+            const float before = N.e.param(ring->id);
+            // a hand busy on a knob while the Grid is busy: every third frame is overtaken by the one after it
+            for (int i = 0; i < 30; ++i) {
+                const Host::Bytes a = m.turn(ring->element, 1), b = m.turn(ring->element, 1);
+                N.toHost(b); N.toHost(a);                    // (a arrives after b: it is old by then)
+                N.run(0.04);
+            }
+            N.run(0.5);
+            check(m.rejects == 0 && N.host.in(3) && !N.saidWith("same profile"), "a module whose frames came out of order was refused (%d refusals%s)", m.rejects, N.saidWith("same profile") ? ", as two modules on one profile" : "");
+            check(N.e.param(ring->id) > before + 0.05f, "the knob did not move for the frames that did arrive in order");
+            check(N.host.wire().late >= 30, "the frames that came late were not counted (%ld)", N.host.wire().late);
+            // every frame twice (two ways round to the computer), heartbeats too, for eight seconds: nothing is done twice, nobody is refused
+            N.run(1.0);
+            const float top = N.e.param(ring->id);
+            N.toHost(m.turn(ring->element, -3)); N.run(1.0);
+            const float once = N.e.param(ring->id) - top;        // (what three detents down are worth, said once)
+            { const Host::Bytes t = m.turn(ring->element, -3); N.toHost(t); N.toHost(t); }
+            N.run(1.0);
+            const float twice = N.e.param(ring->id) - top - once;
+            check(once < -0.01f && std::fabs(twice - once) < 1e-4f, "a turn that came twice was taken twice (%.4f, and once is %.4f)", (double)twice, (double)once);
+            for (int i = 0; i < 16; ++i) {
+                for (auto& x : N.mod) x.beating = false;         // (said here by hand, each one twice)
+                for (auto& x : N.mod) { const Host::Bytes bt = x.beat(); N.toHost(bt); N.toHost(bt); }
+                N.run(0.5);
+            }
+            int refused = 0;
+            for (auto& x : N.mod) refused += x.rejects;
+            check(refused == 0 && N.host.modulesIn() == kRoles && !N.saidWith("same profile"), "modules whose every frame came twice were refused (%d refusals, %d in)", refused, N.host.modulesIn());
+        }
+        // ...and two modules that really are on one profile are still found out, by their heartbeats (grid/tests has
+        // the whole of it, with the profiles' own Lua; here: the second counts for itself, behind the first)
+        {
+            GridRig N;
+            N.host.begin(N.now());
+            N.helloAll(); N.run(0.6);
+            Imagined twin = N.mod[5];                            // the same profile, instance and session; its own count
+            twin.seq = (N.mod[5].seq - 40) & 16383;
+            for (int i = 0; i < 8; ++i) { N.toHost(twin.beat()); N.run(0.5); }
+            check(N.saidWith("right EN16: the same profile is on two modules") && !N.host.in(5), "two modules on one profile, each beating on its own count, were not found out");
+            // (and when the second's count is only a little behind the first's: its numbers are ones the first has used)
+            GridRig M;
+            M.host.begin(M.now());
+            M.helloAll(); M.run(0.6);
+            Imagined near = M.mod[3];
+            near.seq = (M.mod[3].seq - 3) & 16383;
+            for (int i = 0; i < 8; ++i) { M.run(0.25); M.toHost(near.beat()); M.run(0.25); }
+            check(M.saidWith("left EN16: the same profile is on two modules") && !M.host.in(3), "two modules on one profile whose counts are close were not found out");
+        }
+
         // ---- a module whose firmware cannot send plain MIDI: its TAPE faders come in frames ----
         {
             GridRig N;

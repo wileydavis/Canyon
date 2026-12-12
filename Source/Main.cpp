@@ -1,15 +1,16 @@
-// CANYON, the app - the instrument with a window: the engine and the Grid as the command-line Canyon has them
-// (Player.h), and the six modules drawn by SF-000's 3D stage (Desk.h).
+// EchoT8pe - the instrument with a window (the rest of this repository calls the instrument Canyon: the engine, the
+// Grid profiles and the command-line player keep that name): the engine and the Grid as the command-line Canyon has
+// them (Player.h), and the six modules drawn by SF-000's 3D stage (Desk.h).
 //
-//   Canyon                      play
-//   Canyon --shot out.png       draw the desk to a picture and quit (no sound card is opened)
+//   EchoT8pe                    play
+//   EchoT8pe --shot out.png     draw the desk to a picture and quit (no sound card is opened)
 //       --look 0|1|2|3          lit, green outline, red outline, day outline
 //       --view top|player|hero  where the eye is
 //       --lines WEIGHT,GLOW     the outline looks' lines (1,1: as SF-000 draws them)
 //       --size WxH              the window's size, in points
 //       --play SECONDS          let that much time run first, from a STRIKE, so the lights are mid-bar
 //       --data DIR              where sessions are kept (default: the same place the command-line Canyon uses)
-//   Canyon --check              the app's own checks, on a display, with no sound card: the stage starts, every
+//   EchoT8pe --check            the app's own checks, on a display, with no sound card: the stage starts, every
 //                               control is found under the pointer where it is drawn, a hand on the screen moves
 //                               what it should, a set loads and saves, the four looks draw, the session is written
 //       --pictures DIR          ...and keep the pictures the checks took of the four looks there
@@ -20,10 +21,12 @@
 #include "Player.h"
 #include "../engine/Wav.h"
 #include "../app/Samples.h"
+#include "../app/GridCheck.h"       // (for the app's own checks: a module imagined, to speak to the player as a Grid would)
 
 namespace canyon {
 
-static const char* const kAppTitle = "CANYON 0.6";
+static const char* const kAppName = "EchoT8pe";
+static const char* const kAppTitle = "EchoT8pe 0.7";
 
 #if JUCE_LINUX
 // (From SF-000, for the checks on Linux.) An X server with no window manager (Xvfb) has never heard the names of
@@ -111,6 +114,8 @@ public:
             m.addSeparator();
             m.addItem (405, player.deviceLine(), false);
             m.addItem (406, player.gridLine(), false);
+            m.addSeparator();
+            m.addItem (407, "Show the log", showLog != nullptr);
         }
         return m;
     }
@@ -135,11 +140,12 @@ public:
         else if (id == 303 && setStartAfresh != nullptr && startAfresh != nullptr)
         {
             setStartAfresh (! startAfresh());
-            desk.say (startAfresh() ? "the next time Canyon is opened it starts afresh; this session is set aside then, not lost" : "the next time Canyon is opened it is where you stopped");
+            desk.say (startAfresh() ? "the next time EchoT8pe is opened it starts afresh; this session is set aside then, not lost" : "the next time EchoT8pe is opened it is where you stopped");
         }
         else if (id == 401) soundCard();
         else if (id == 402) { player.openGrid(); desk.say (player.gridLine()); }
         else if (id == 403 || id == 404) { player.lightOffsetMs = juce::jlimit (-300.0, 300.0, player.lightOffsetMs.load() + (id == 403 ? -5.0 : 5.0)); desk.say ("Grid lights: " + juce::String (player.lightOffsetMs.load(), 0) + " ms against the sound"); }
+        else if (id == 407 && showLog != nullptr) showLog();
         menuItemsChanged();
     }
 
@@ -164,7 +170,7 @@ public:
         sel->setSize (520, 420);
         juce::DialogWindow::LaunchOptions o;
         o.content.setOwned (sel);
-        o.dialogTitle = "Canyon: sound card";
+        o.dialogTitle = "EchoT8pe: sound card";
         o.dialogBackgroundColour = juce::Colour (0xff1B1C1B);
         o.escapeKeyTriggersCloseButton = true;
         o.useNativeTitleBar = true;
@@ -175,6 +181,8 @@ public:
     // whether the next start is to be afresh, kept by the app between runs
     std::function<bool()> startAfresh;
     std::function<void (bool)> setStartAfresh;
+    // the log is shown where it lies (it is the app's to know where)
+    std::function<void()> showLog;
 
 private:
     Player& player;
@@ -233,10 +241,10 @@ private:
 };
 
 // ---------------------------------------------------------------------------------------------------- the app
-class CanyonApp : public juce::JUCEApplication, private juce::Timer
+class EchoT8peApp : public juce::JUCEApplication, private juce::Timer
 {
 public:
-    const juce::String getApplicationName() override    { return "Canyon"; }
+    const juce::String getApplicationName() override    { return kAppName; }
     const juce::String getApplicationVersion() override { return JUCE_APPLICATION_VERSION_STRING; }
     bool moreThanOneInstanceAllowed() override          { return false; }
 
@@ -262,6 +270,17 @@ public:
         else if (shot) data = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("canyon-shot");
         if (shot && ! args.contains ("--data")) data.deleteRecursively();
 
+        // The log: what the command-line Canyon prints as it goes (a take, a mute, a module coming in, what is passing
+        // to and from the Grid) is written here and nowhere else. Setup > Show the log finds it.
+        {
+            logFile = data.getChildFile ("echot8pe.log");
+           #if JUCE_MAC
+            if (! shot && ! args.contains ("--data")) logFile = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile ("Library/Logs/EchoT8pe/EchoT8pe.log");
+           #endif
+            logFile.getParentDirectory().createDirectory();
+            log = std::make_unique<juce::FileLogger> (logFile, juce::String (kAppTitle), 512 * 1024);       // (what is older than the last half megabyte goes)
+        }
+
         // what was left as it was last time: the look, the eye, the outline's lines, the window, the sound card, the
         // lights' offset (a picture or a check starts from nothing, and leaves nothing)
         std::unique_ptr<juce::XmlElement> card;
@@ -285,10 +304,12 @@ public:
             }
         }
 
-        player.onLine = [this] (const juce::String& line) { juce::Logger::writeToLog (line); if (window != nullptr) window->desk->say (line); };
+        player.onLog = [this] (const juce::String& line) { write (line); };
+        player.onLine = [this] (const juce::String& line) { if (window != nullptr) window->desk->say (line); };
         const juce::String problem = player.start (data, ! shot, shot || afresh, card.get());
         window = std::make_unique<MainWindow> (player, w, h);
         auto& desk = *window->desk;
+        window->theMenus()->showLog = [this] { logFile.revealToUser(); };
         if (kept != nullptr)
         {
             window->theMenus()->startAfresh = [this] { return kept != nullptr && kept->getBoolValue ("startAfresh", false); };
@@ -317,7 +338,17 @@ public:
         }
         if (problem.isNotEmpty()) window->desk->say ("sound card: " + problem);
         else window->desk->say (player.deviceLine() + "   |   " + player.gridLine() + "   |   " + (asideSaid.isNotEmpty() ? asideSaid : player.sessionLine()));
+        write ("sound: " + (problem.isNotEmpty() ? problem : player.deviceLine()));
+        write ("session: " + (asideSaid.isNotEmpty() ? asideSaid : player.sessionLine()));
         startTimer (2000);
+    }
+
+    // a line into the log, with the time of day (any thread)
+    void write (const juce::String& line)
+    {
+        if (log == nullptr) return;
+        const auto t = juce::Time::getCurrentTime();
+        log->logMessage (t.formatted ("%H:%M:%S.") + juce::String (t.getMilliseconds()).paddedLeft ('0', 3) + "  " + line);
     }
 
     // what is to be as it was, next time (written only when something in it has changed)
@@ -338,7 +369,22 @@ public:
     // --shot: once the stage is drawing, take its picture and go
     void timerCallback() override
     {
-        if (! picturing) { remember(); return; }
+        if (! picturing)
+        {
+            remember();
+            if (! lookedForAnother)
+            {
+                // Is another one playing? (the command-line Canyon in a terminal, or this app as it was before its name)
+                lookedForAnother = true;
+                if (const auto other = Player::otherCanyon(); other.isNotEmpty())
+                {
+                    const juce::String line = other + " is running too: quit it. Two of them answer the same Grid, and take the modules from each other.";
+                    write (line);
+                    if (window != nullptr) window->desk->say (line);
+                }
+            }
+            return;
+        }
         waitedMs += 100;
         auto& desk = *window->desk;
         if (desk.stageFailed()) { std::fprintf (stderr, "the 3D stage could not start: %s\n", desk.stageSays().toRawUTF8()); setApplicationReturnValue (2); stopTimer(); quit(); return; }
@@ -594,6 +640,115 @@ public:
         check (ground (1).getBrightness() < 0.1f && ground (2).getBrightness() < 0.1f && ground (3).getBrightness() > 0.8f, "the outline looks are not on black, black and paper");
         desk.setLook (0);
 
+        // the name plate: on the case's front, at its left, and the name is read on it in every look
+        stage ("the name plate");
+        {
+            // How much of a band across the middle of its face is letter: light on dark in the lit look and the two
+            // dark outlines, dark on paper in the day one. (along: 0 to 1 is the plate; past 1 is the case beside it.)
+            auto letters = [&] (const juce::Image& im, bool paper, float from, float to)
+            {
+                if (! im.isValid()) return -1.0f;
+                const float sx = (float) im.getWidth() / (float) desk.getWidth(), sy = (float) im.getHeight() / (float) desk.getHeight();
+                int n = 0, lettered = 0;
+                for (float down : { 0.36f, 0.43f, 0.50f, 0.57f, 0.64f })
+                    for (int i = 0; i < 200; ++i)
+                    {
+                        const auto p = desk.namePlatePoint (from + (to - from) * ((float) i + 0.5f) / 200.0f, down);
+                        const float b = im.getPixelAt (juce::jlimit (0, im.getWidth() - 1, (int) (p.x * sx)), juce::jlimit (0, im.getHeight() - 1, (int) (p.y * sy))).getBrightness();
+                        ++n; lettered += (paper ? b < 0.5f : b > 0.45f) ? 1 : 0;
+                    }
+                return (float) lettered / (float) n;
+            };
+            const auto plate = desk.namePlate();
+            check (plate.getX() >= desk.moduleBox (0).getX() - 0.01f && plate.getRight() < desk.moduleBox (0).getCentreX() && plate.getY() > 8.0f && plate.getBottom() < sf0::Parts::kCase * 0.62f,
+                   "the name plate is not at the left of the case's front, in its upper half: " + plate.toString());
+            for (int l = 0; l < 4; ++l)
+            {
+                const float on = letters (looks[l], l == 3, 0.04f, 0.96f), beside = letters (looks[l], l == 3, 1.25f, 2.20f);
+                check (on > 0.10f && on < 0.60f, "in look " + juce::String (l) + " the name is not read on its plate (" + juce::String (on * 100.0f, 1) + "% of a band across it is letter)");
+                check (beside >= 0.0f && beside < 0.01f, "in look " + juce::String (l) + " the case beside the name plate is lettered too (" + juce::String (beside * 100.0f, 1) + "%)");
+            }
+            // (from the player's seat its face is tall enough on the window to be read: the case's front is seen aslant)
+            const float tall = std::abs (desk.namePlatePoint (0.5f, 1.0f).y - desk.namePlatePoint (0.5f, 0.0f).y) * 1728.0f / (float) desk.getWidth();
+            check (tall > 12.0f, "from the player's seat the name plate's face is only " + juce::String (tall, 1) + " points tall on a window 1728 wide");
+            // from the hero's corner it is read as well. (From straight above the case's front is seen edge on, and so is the plate.)
+            desk.setView (2);
+            const juce::Image hero = desk.shot (60000);
+            const float h = letters (hero, false, 0.04f, 0.96f);
+            check (h > 0.10f && h < 0.60f, "from the hero's corner the name is not read on its plate (" + juce::String (h * 100.0f, 1) + "%)");
+            desk.setView (1);
+            desk.shot (60000);
+        }
+
+        // What a hand on a control brings about is written in the log, and not at the foot of the window. Only what
+        // was asked for at the screen is answered there, and a module that needs a hand (the wrong profile on it).
+        stage ("what is said, and where");
+        {
+            auto logged = [this] { return logFile.loadFileAsString(); };
+            player.passOn();            // (whatever the checks before this one brought about)
+            const int before = logged().length();
+            desk.say ({});
+            desk.hand (desk.pointOf ("SNAP PRESENCE"), desk.pointOf ("SNAP PRESENCE")); run();      // SNAP silent
+            desk.hand (desk.pointOf ("SNAP PRESENCE"), desk.pointOf ("SNAP PRESENCE")); run();      // ...and back
+            desk.hand (desk.pointOf ("RISE"), desk.pointOf ("RISE")); run();                        // a chord
+            desk.hand (desk.pointOf ("STRIKE"), desk.pointOf ("STRIKE")); run();                    // this is the one
+            player.passOn();
+            const juce::String notes = logged().substring (before);
+            check (desk.foot().isEmpty(), "a hand on the controls put a line at the foot of the window: " + desk.foot());
+            check (notes.contains ("SNAP silent") && notes.contains ("SNAP back") && notes.contains ("chord:") && (notes.contains ("this is the one") || notes.contains ("the pulse is running")),
+                   "what the hand brought about is not all in the log: " + notes.replace ("\n", " | "));
+
+            // a module comes in on the right profile: the log has it, the foot of the window does not; and it is counted
+            std::vector<grid::Host::Bytes> toGrid;
+            player.gridTap = [&toGrid] (const grid::Host::Bytes& b) { toGrid.push_back (b); };
+            auto speak = [&] (const grid::Host::Bytes& b) { player.fromGrid (juce::MidiMessage (b.data(), (int) b.size())); };
+            auto hearAll = [&] (grid::Imagined& m)
+            {
+                // (what the player has said since last asked goes to the module; what it says back, to the player)
+                player.runFor (0.05);
+                std::vector<grid::Host::Bytes> said, back;
+                said.swap (toGrid);
+                for (const auto& b : said) m.hear (b, back);
+                for (const auto& b : back) speak (b);
+            };
+            grid::Imagined left;
+            left.at (3);
+            speak (left.hello());
+            hearAll (left);
+            wait (450);                 // (the player says who has come in a little after they have: it waits for the rest)
+            for (int i = 0; i < 3; ++i) { speak (left.beat()); hearAll (left); }
+            player.passOn();
+            const juce::String joined = logged().substring (before);
+            check (left.admitted && player.modulesIn() == 1, "a module on the right profile was not let in (" + juce::String (player.modulesIn()) + " in)");
+            check (joined.contains ("left EN16") && joined.contains ("come in") && desk.foot().isEmpty(), "a module coming in is not in the log, or is at the foot of the window: " + desk.foot());
+            const juce::String count = player.countNow();
+            check (count.contains ("modules in: 1 of 6") && count.contains ("welcomes") && ! count.contains ("hellos 0.0") && left.acks >= 2,
+                   "what passed to and from the Grid is not counted: " + count);
+            // ...and one with a profile of another revision: that needs a hand, and is said at the foot of the window
+            grid::Imagined stale;
+            stale.at (5);
+            stale.revision = grid::kProfileRevision + 1;
+            speak (stale.hello());
+            hearAll (stale);
+            player.passOn();
+            check (stale.rejects == 1 && desk.foot().contains ("right EN16") && desk.foot().containsIgnoreCase ("load the profiles") && ! desk.foot().contains ("this Canyon"),
+                   "a module on a profile of another revision is not refused, or the foot of the window does not say what to do: " + desk.foot());
+            player.gridTap = nullptr;
+            desk.say ({});
+        }
+
+        // which MIDI port is the Grid: one, and the one that is there in both directions under one name
+        {
+            const juce::StringArray twinIns { "IAC Driver Bus 1", "Grid Twin to Instrument", "Intech Grid MIDI device", "Babyface Pro (72059915) Port 1" };
+            const juce::StringArray twinOuts { "IAC Driver Bus 1", "Instrument to Grid Twin", "Intech Grid MIDI device", "Babyface Pro (72059915) Port 1" };
+            const int in = Player::pickGridIn (twinIns, twinOuts);
+            check (in == 2 && Player::pickGridOut (twinOuts, twinIns[in]) == 2, "with a module on a cable and a twin of the Grid both there, the module on the cable is not the one chosen");
+            check (Player::pickGridIn ({ "Grid Twin to Instrument" }, { "Instrument to Grid Twin" }) == 0 && Player::pickGridOut ({ "Instrument to Grid Twin" }, "Grid Twin to Instrument") == 0,
+                   "a Grid whose two directions have two names is not found");
+            check (Player::pickGridIn ({ "IAC Driver Bus 1", "Babyface Pro" }, { "IAC Driver Bus 1" }) < 0 && Player::pickGridIn ({ "Grid", "Grid" }, { "Grid" }) == 0,
+                   "no Grid is found where there is none, or one of two of a name is not chosen");
+        }
+
         // the session is written when it stops
         stage ("stopping");
         const juce::File dataDir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("canyon-shot");
@@ -612,7 +767,9 @@ public:
         if (kept != nullptr) kept->saveIfNeeded();
         window = nullptr;
         player.stop();
+        write ("stopped");
         kept = nullptr;
+        log = nullptr;
     }
     void systemRequestedQuit() override { quit(); }
 
@@ -620,11 +777,13 @@ private:
     Player player;
     std::unique_ptr<MainWindow> window;
     std::unique_ptr<juce::PropertiesFile> kept;
+    std::unique_ptr<juce::FileLogger> log;
+    juce::File logFile;
     juce::String shotPath, pictures, asideSaid;
     int waitedMs = 0;
-    bool checking = false, picturing = false, afresh = false;
+    bool checking = false, picturing = false, afresh = false, lookedForAnother = false;
 };
 
 } // namespace canyon
 
-START_JUCE_APPLICATION (canyon::CanyonApp)
+START_JUCE_APPLICATION (canyon::EchoT8peApp)

@@ -439,12 +439,101 @@ timer a moment later; a fader's cap goes to the pointer. Sounds dropped on
 the window find their voice through the same question the pointer asks, with
 the strip of tape counted as part of its voice.
 
-**Its checks** (`Canyon --check`) drive the real window: the real stage on a
+**Its checks** (`--check`) drive the real window: the real stage on a
 display, the real mouse handlers, the real engine run by hand in place of a
 sound card. They never turn the message loop themselves while they wait. On
 Linux, JUCE's loop loses a quit that is asked for after a callback has turned
 the loop from inside itself; the first version of the checks did, and hung
 at the end one run in three.
+
+## EchoT8pe, and a wire that is not clean (v0.7)
+
+**The name.** The app is EchoT8pe: its bundle, its window, its menus, and a
+name plate on the front of its case at the left. The name plate is SF-000's
+badge (the same plate, the same letters, the same white, Barlow Semi
+Condensed SemiBold), which SF-000 wears on top; this case is all modules on
+top, and has a front. The stage prints only on tops, so the name plate is one
+new kind of surface (kind 5 in the surface shader) whose face toward the
+player takes its print from a picture of its own, and the lettering is given
+a little light of its own because the case's front is turned from the sun.
+The instrument is still Canyon everywhere else: the engine, the profiles, the
+wire, the command-line player, the session folder.
+
+**What v0.6 did to the Grid on the Mac.** The app worked for a bit, stalled,
+and worked again; "hands: ..." lines at the foot of the window followed the
+controls more closely than the sound did; faders came back blue; the Grid
+Editor's debugger showed `#stdoFull` from both EN16s. The command-line Canyon
+on the same Grid, the same day, was snappy. So the fault was in what the app
+does that the command-line Canyon does not, or in something both do that
+only the app's circumstances set off. Read side by side, three differences:
+
+1. The app opened every MIDI input with "Grid" or "Intech" in its name; the
+   command-line Canyon opens one. Two inputs that carry the same modules
+   hand every frame over twice.
+2. The app's Grid thread, its window and its timer all wrote control events
+   into the engine's queue, which takes one writer; the command-line Canyon
+   puts a lock round its writers.
+3. The host's remarks were handed to the window from the Grid's own threads.
+
+And one thing in the host itself, which both programs share. A frame whose
+number was not ahead of the last one taken (it came twice, or it came after
+the frame that followed it) was counted against its module, and four in six
+seconds were taken for a second module on the same profile: REJECT, three
+seconds of refusals, the module's lights blinking red, then HELLO again, and
+any fader that had moved meanwhile waiting in blue pickup. SF-000's host,
+which the same Grid has never upset, simply leaves such frames out. On a
+clean wire the count never rises. With two inputs open every frame is a
+repeat. And on a busy Grid a frame can be dropped on the shortest way round
+(a module that cannot pass a message on flashes blue and drops it) and
+arrive by a longer one, after its successor: then a hand busy on a control is
+what sets the count off, which is what was seen. Run against v0.6's host with
+the profiles' own Lua, a wire that hands frames over twice gets every module
+refused as "the same profile is on two modules", and a cold start on it lets
+none of the six in (`grid/tests`, the three rough-wire tests).
+
+**What the host does now.**
+
+- A late or repeated frame is left out and nothing is held against the
+  module. It is counted, for the log.
+- Two modules really on one profile are still found, by their heartbeats
+  alone. The second counts for itself, so its heartbeats carry another
+  count's numbers: far behind this one's, or numbers this one has already
+  used. A heartbeat that is only late carries a number that was passed over,
+  just behind; an echo is the same number and bytes a moment after the
+  original. Neither counts. Six that do, in six seconds, and both are
+  refused as before. (Two welcomed by the very same WELCOME and never
+  touched count in step and are not told apart by this; they are told apart
+  when they say HELLO, from two places.)
+- OBSERVE and READY are taken whenever they come, once: a module answers its
+  WELCOME with both at once, and its next frame can overtake them.
+- A module that beats in the session it was welcomed to but never came in
+  ready has lost its READY on the way: it is taken in if its OBSERVE came,
+  and asked to begin again if not. Before, it sat there beating for ever.
+- A module beating in a session Canyon does not know is asked to say HELLO
+  again once, and again only most of a second later, not at every beat. A
+  HELLO that comes within 0.3 s of that module's WELCOME, before it is ready,
+  is not answered with another. A module's output holds about five frames
+  (255 characters); asked or welcomed in a run it overruns, which the
+  debugger shows as `#stdoFull`.
+
+**What the app does now.** One input, chosen as the command-line Canyon
+chooses it, preferring a name that is there in both directions (a module on
+a cable) over one that is not (a twin of the Grid, whose two ports are named
+for their directions). A Grid plugged in or pulled is noticed by whether the
+port it has is still there, not by counting ports. The host's remarks are
+kept under a lock and read out by the timer. Writers to the engine take
+turns. Nothing a hand brings about is shown at the foot of the window: it is
+written to a log, with a line every ten seconds, when anything is amiss, that
+counts what went each way by kind and what the wire did to it.
+
+**What is not known.** That doubled or late frames are what happened on the
+Mac is inferred from the symptoms and from reproducing them here; nothing was
+measured there. If the stalls remain, the log's port list and counts are the
+next evidence. The TAPE faders still send every step as a plain controller,
+which is the pattern that overran this same Grid under SF-000's revision 2
+(a pot that sent a frame for every step); the command-line Canyon has played
+with them so, but if the count of them in the log is what coincides with the
+trouble, they will have to be paced, in a new revision of the profiles.
 
 ## Open questions for hardware
 

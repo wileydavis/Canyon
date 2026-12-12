@@ -1,7 +1,8 @@
 #pragma once
-// CANYON, the app - the desk: the six Grid modules as they sit, drawn by SF-000's 3D stage. Every knob, fader and
-// button is where it is on the Grid; its light is the light the Grid's own is told to be; what it is set to is
-// printed under it. The hand on the screen does what the hand on the module does.
+// EchoT8pe (the instrument the rest of this repository calls Canyon) - the desk: the six Grid modules as they sit,
+// drawn by SF-000's 3D stage. Every knob, fader and button is where it is on the Grid; its light is the light the
+// Grid's own is told to be; what it is set to is printed under it. The hand on the screen does what the hand on the
+// module does.
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
@@ -63,6 +64,12 @@ public:
     juce::Rectangle<float> moduleBox (int module) const { return moduleRect (module); }     // a module's faceplate, in the stage's units
     // the colour printed on a voice's strip of tape at a place along it (0 its start, 1 its end), and where on the window that is
     juce::Colour tapeColourAt (int voice, float where, juce::Point<float>* points = nullptr);
+    // the name plate on the case's front: where along the front it is and how far below the case's top (the stage's
+    // units: x, below, width, height), and where a place on its face (0 to 1 along it, 0 to 1 down it) is on the window
+    juce::Rectangle<float> namePlate() const;
+    juce::Point<float> namePlatePoint (float along, float down) const;
+    // the line at the foot of the window, as it stands (for the checks: empty once it has been cleared)
+    juce::String foot() const { return line; }
 
     // where things are, in the stage's units (for the checks)
     struct Spot { int module = 0, element = 0; char kind = 'e'; float cx = 0, cy = 0; float y0 = 0, y1 = 0; int ctl = -1, push = -1, button = -1; juce::String name; };
@@ -93,6 +100,7 @@ private:
     sf0::Parts parts;
     std::vector<Spot> all;
     juce::Font nameFont { juce::FontOptions() }, valueFont { juce::FontOptions() }, bigFont { juce::FontOptions() };
+    float nameW = 0.0f;                 // how wide the name plate is: its name, and room either side
     int lookNow = 0, viewNow = 1;
     float inkWeight = kLineWeight, inkGlow = kLineGlow;
     std::array<TapeLook, kVoices> tapeLooks;

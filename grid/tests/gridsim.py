@@ -381,6 +381,11 @@ class Rig:
         self.host_out = []                 # every frame the host sent: (ms, bytes)
         self.led_log = []                  # every light set on layer 1: (ms, role, element, (r, g, b), value, rate)
         self.canyon_page = page
+        # A wire that is not clean (a busy Grid; two ways round to the computer). echo: every message a module sends is
+        # heard twice. late: every third SysEx frame a module sends is heard after the one that module sends next.
+        self.echo = False
+        self.late = False
+        self._said = {}                    # by module: how many frames it has sent; the one being held back
         self.mods = {}
         for i, (name, typ, x, y) in enumerate(LAYOUT):
             m = Module(self, i, typ, x - origin[0], y - origin[1], firmware, no_plain)
@@ -396,7 +401,19 @@ class Rig:
     # ------------------------------------------------------------------ wiring
     def emit(self, role, data):
         self.sysex_out.append((self.now, role, data))
-        self.queue.append(("rx", data))
+        if not self.late:
+            self.queue.append(("rx", data))
+            return
+        n, held = self._said.get(role, (0, None))
+        if held is not None:
+            self.queue.append(("rx", data))
+            self.queue.append(("rx", held))
+            held = None
+        elif n % 3 == 2:
+            held = data
+        else:
+            self.queue.append(("rx", data))
+        self._said[role] = (n + 1, held)
 
     def plain(self, role, ch, cmd, p1, p2):
         self.plain_out.append((self.now, role, ch, cmd, p1, p2))
@@ -417,6 +434,8 @@ class Rig:
             if not self.queue:
                 return
             q, self.queue = self.queue, []
+            if self.echo:
+                q = [x for x in q for _ in (0, 1)]
             for kind, d in q:
                 if kind == "rx":
                     self._host(self.bench.cmd("rx " + "".join("%02x" % b for b in d)))

@@ -6,21 +6,66 @@ rhythm, one too fast to count is a note, many at once is a room. The six Grid
 modules are the whole instrument; a screen is there to learn it by, and to be
 put away.
 
-This is v0.6: **the app.** Canyon with a window: the six modules as they sit
-on the table, in 3D, drawn by SF-000's stage in its four looks (lit, green
-outline, red outline, day outline). Every knob, fader and button is where it
-is on the Grid, its light is the light the Grid's own is told to be, and what
-it is set to is printed under it. The hand on the screen does what the hand
-on the module does. Sets of sounds load from a menu or by dropping them on the
-window.
+This is v0.7: **the app is EchoT8pe**, and what could be found of why v0.6
+kept losing the Grid on the Mac is taken out. (Found from here, by reading and
+by reproducing it: it has not yet been run on the Mac. "What is and is not
+checked" says exactly what stands on what.)
 
+    git pull
     ./build_app.sh
-    open build-app/Canyon_artefacts/Release/Canyon.app
+    open build-app/EchoT8pe_artefacts/Release/EchoT8pe.app
 
-"The app", below, has the rest. The command-line Canyon is as it was; the two
-play the same engine, look for the same Grid and keep the same session, so
-run one at a time. **The app has been built and checked on Linux only: it has
-not yet been built or run on a Mac.**
+- **The name.** The app, its window, its menus and its bundle are EchoT8pe,
+  and it wears a name plate on the front of its case, at the left (SF-000's
+  own badge, on the front because this case has no room on top). The
+  instrument inside is still the one this repository calls Canyon: the
+  engine, the Grid profiles (unchanged, revision 2: **nothing to reload**),
+  the command-line player and the session folder keep that name.
+  `build_app.sh` takes away the app it built under the old name.
+- **The Grid stalling, coming back with blue lights, and "hands: ..." at the
+  foot of the window** (v0.6 on the Mac, 11 December). Three things in the app
+  were not as the command-line Canyon has them, and one thing in both was
+  brittle:
+  - The app opened every MIDI input with "Grid" in its name. It now opens
+    one, the one that is there in both directions under one name, as the
+    command-line Canyon does. Two inputs carrying the same modules hand every
+    frame over twice.
+  - A frame that arrived twice, or after the one that followed it, was held
+    against its module: four in six seconds and Canyon took it for a second
+    module on the same profile and refused it for three seconds (that is the
+    "same profile is on two modules" line, the module going dead, and its
+    faders waiting in blue when it came back). A hand busy on a control could
+    bring that about by itself on a busy Grid. Late and doubled frames are
+    now simply left out, as SF-000 leaves them out. Two modules that really
+    share a profile are still found, by their heartbeats.
+  - A module whose READY was lost on the way in sat there beating, lit by
+    nothing and heard by nobody, until the page was changed. It is now taken
+    in on its next heartbeat, or asked to begin again.
+  - A module is asked to say HELLO again at most once a second, and is not
+    welcomed twice for two HELLOs in a breath: its output holds five frames
+    or so, and a run of them was what the Grid Editor's debugger showed as
+    `#stdoFull`.
+  - The app's three threads now take turns writing to the engine, as the
+    command-line Canyon's do.
+- **Nothing a hand does is said at the foot of the window any more.** What
+  the command-line Canyon prints as it goes (a take, a mute, a chord, a
+  module coming in) is written to a log: Setup > Show the log
+  (`~/Library/Logs/EchoT8pe/EchoT8pe.log`). The log also counts what passes
+  to and from the Grid every ten seconds when anything is amiss. The foot of
+  the window answers what was asked at the screen (a menu, a dropped file)
+  and says when a module needs a hand (the wrong profile on it).
+
+"The app", below, has the rest. The command-line Canyon plays the same
+engine, looks for the same Grid and keeps the same session, so run one at a
+time (the app says so at its foot if it finds the other running).
+
+What came with v0.6: **the app.** Canyon with a window: the six modules as
+they sit on the table, in 3D, drawn by SF-000's stage in its four looks (lit,
+green outline, red outline, day outline). Every knob, fader and button is
+where it is on the Grid, its light is the light the Grid's own is told to be,
+and what it is set to is printed under it. The hand on the screen does what
+the hand on the module does. Sets of sounds load from a menu or by dropping
+them on the window.
 
 What came with v0.5: **chords, and a strip with no body.**
 
@@ -94,13 +139,25 @@ macOS will ask Terminal for microphone permission.
 
     ./build_app.sh             # the first time it fetches JUCE 8.0.4 and takes a few minutes
     ./build_app.sh check       # optional: the app's own checks (its window opens for a few seconds; no sound, no Grid)
-    open build-app/Canyon_artefacts/Release/Canyon.app
+    open build-app/EchoT8pe_artefacts/Release/EchoT8pe.app
 
-It opens where the last session stopped, on the Babyface if one is connected
-(Setup > Sound card otherwise; the choice is remembered), at 48 kHz with a
-128-sample buffer, recording from input 1. It finds the Grid by name, when it
-starts and whenever one is plugged in. The line at the foot of the window says
-what it found. The first time, macOS asks for microphone permission.
+EchoT8pe opens where the last session stopped, on the Babyface if one is
+connected (Setup > Sound card otherwise; the choice is remembered), at 48 kHz
+with a 128-sample buffer, recording from input 1. It finds the Grid by name,
+when it starts and whenever one is plugged in: one MIDI port in, and the port
+of the same name out. The line at the foot of the window says what it found.
+The first time, macOS asks for microphone permission (and once more now that
+the app has a new name).
+
+**The foot of the window and the log.** The line at the foot answers what you
+asked for at the screen (a menu, a dropped file, the R key) and says when
+something needs doing: a module on the wrong profile, another Canyon running.
+Nothing a hand on a control brings about is said there. All of that (takes,
+mutes, chords, modules coming and going) goes to the log, each line with the
+time: Setup > Show the log, or `~/Library/Logs/EchoT8pe/EchoT8pe.log`. Every
+ten seconds in which modules came or went, the wire lost or shuffled frames,
+or more passed than the Grid carries well, the log also has a line counting
+what went each way, by kind.
 
 **The desk.** The six modules are laid out as on the table: three EF44s along
 the back, EN16, PBF4, EN16 in front. A control's name is printed in front of
@@ -134,22 +191,28 @@ lines" and "less / more glow" change that, and it is remembered.
 **Sets** (Sets menu). A set is a folder of up to eight sound files, one to a
 voice: a file with a voice's name in its own name goes to that voice, the
 rest fill the voices left in order (WAV, AIFF, FLAC, MP3; the rule and the
-two-second strip are under "Starting"). Folders in `~/Music/Canyon/Sets` are
-listed in the menu; "Open a folder of sounds" takes one from anywhere; "Save
+two-second strip are under "Starting"). Folders in `~/Music/EchoT8pe/Sets`
+are listed in the menu (if there is a `~/Music/Canyon` from before the name
+and no `~/Music/EchoT8pe`, that one is used where it is: rename it when you
+like); "Open a folder of sounds" takes one from anywhere; "Save
 these tapes as a set" writes the eight strips out as eight files. Or drop a
 folder on the window. **One sound file dropped on a voice**, on its strip or
 any of its controls, goes on that voice; several go on that voice and the
-ones after it. All of it while Canyon plays: a new tape comes in as a take
-does.
+ones after it. All of it while it plays: a new tape comes in as a take does.
 
 **Session** (Session menu). "Record the session" (R, or hold PULSE's knob)
-writes what you hear to `~/Music/Canyon/Sessions`. The session itself, tapes
-and knobs, is written every twenty seconds and when you quit. "Start afresh
-next time" sets it aside (a folder beside it, not deleted) and begins from
-the starter sounds the next time Canyon is opened.
+writes what you hear to `~/Music/EchoT8pe/Sessions`. The session itself,
+tapes and knobs, is written every twenty seconds and when you quit (to
+`~/Library/Application Support/Canyon`, which the command-line Canyon shares).
+"Start afresh next time" sets it aside (a folder beside it, not deleted) and
+begins from the starter sounds the next time EchoT8pe is opened.
 
-**Setup.** The sound card, "Find the Grid", and the Grid's lights 5 ms
-earlier or later against the sound (remembered, as `--light-offset` is not).
+**Setup.** The sound card, "Find the Grid", the Grid's lights 5 ms earlier or
+later against the sound (remembered, as `--light-offset` is not), and "Show
+the log".
+
+**The name plate** is on the front of the case, at the left: seen from the
+player's seat and the hero's corner, edge on from straight above.
 
 Remembered between runs, in `app.settings` beside the session: the look, the
 view, the outline's lines, the window, the sound card, the lights' offset.
@@ -401,7 +464,7 @@ on the root or the fifth, whichever falls between 43 and 64 Hz.
 1. `git pull`, then `./build_app.sh`. If it does not build, the last twenty
    lines it prints are what I need.
 2. `./build_app.sh check`: its window opens for a few seconds and closes, and
-   it prints "52 checks, 0 failed", or which ones did.
+   it prints "72 checks, 0 failed", or which ones did.
 3. Open it with the Grid plugged in. The line at the foot of the window should
    name the Babyface and the Grid. STRIKE: the lights on the screen are the
    Grid's own, so they should move together. Turn a knob on the Grid and the
@@ -409,9 +472,14 @@ on the root or the fifth, whichever falls between 43 and 64 Hz.
 4. L for the four looks, 1 2 3 for the views, F for full screen.
 5. Drop a sound file on a strip of tape.
 
-What I most need to hear back: whether it built; what the check printed;
-whether the screen keeps up full screen (it should sit at the display's own
-rate); and anything on the desk that is not where your hands expect it.
+**If the Grid stalls, or a module goes dead and comes back**, the log has
+what happened. In Terminal:
+
+    tail -n 120 ~/Library/Logs/EchoT8pe/EchoT8pe.log
+
+The first lines after "EchoT8pe 0.7" name every MIDI port the Mac has and the
+one that was opened; the "Grid, per second:" lines count what passed; the
+"hands:" lines are the modules coming and going. Those are what I need.
 
 ## First minutes with v0.4's lights
 
@@ -456,25 +524,35 @@ when moved fast; how the knobs feel.
 Checked here, on Linux, with g++ 13 (the engine, the tools and the app also
 build with clang 18):
 
-- `canyon-tests`, 429 checks. The engine (silent until STRIKE; identical runs
+- `canyon-tests`, 441 checks. The engine (silent until STRIKE; identical runs
   identical to the sample; never past -1 dBFS under a storm of every control;
   takes, backwards takes, silent rewind; STRIKE, CHOKE, mute; levelling; the
   screen told the truth), the Grid host against six imagined modules through
   a whole evening, the hold on PULSE, clock out and clock in, the lights of
   v0.4 (what a module is told and when, late timers, a slow card), v0.5's
   scales, chords, RISE and FALL and the body taken out at the bottom of RING,
-  and, new with the app, a tape laid on from a file while Canyon plays.
+  a tape laid on from a file while Canyon plays, and, new in v0.7, the wire
+  when it is not clean: frames that come out of order or twice get nobody
+  refused and nothing done twice; a module is asked to say HELLO again once
+  a second at most and welcomed once for three HELLOs in a breath; two
+  modules that really are on one profile are still found, whether their
+  counts are far apart or close.
 - Every score in `scores/` renders byte for byte what it did before the app:
   seven as v0.3.1 rendered them, and `screen.txt`, rewritten for v0.5's
   controls, as v0.5 did. The app changed nothing in the sound.
 - `canyon-apptests`, 56 checks: the recorder, sample files of every kind,
   which file goes to which voice, the last session set aside, and the whole
   clock chain between two Canyons on two simulated sound cards.
-- `canyon --self-test`, 174 checks: the Grid host and the map against an
+- `canyon --self-test`, 186 checks: the Grid host and the map against an
   imagined Grid.
-- `grid/tests`, 43 tests: the six profile files as they are loaded, their Lua
+- `grid/tests`, 49 tests: the six profile files as they are loaded, their Lua
   run in a stand-in for the Grid's runtime, against the real host and engine.
-- **The app's own checks** (`./build_app.sh check`, 52 of them), on a virtual
+  New in v0.7: hands busy on every module while every frame is heard twice,
+  while every third is heard late, and a cold start with both; all six stay
+  in, and a detent heard twice is taken once. (The same three tests against
+  v0.6's host: modules refused as "the same profile is on two modules", and
+  on the cold start none of the six gets in.)
+- **The app's own checks** (`./build_app.sh check`, 72 of them), on a virtual
   display with a software renderer and no sound card: the stage draws; the
   case's margin is the same on all four sides and the modules stand evenly
   apart; every control is found under the pointer where it is drawn, in each
@@ -485,10 +563,17 @@ build with clang 18):
   two dropped on a knob, go where they should, and one dropped nowhere goes
   nowhere; the tapes are saved as a set of eight files; a low, a middle and a
   high tone show red, green and blue, in all four looks, and pink noise near
-  white; the session is written at quit. Ten runs in a row, all the same;
-  and once under g++'s address and undefined-behaviour sanitizers, which
-  found nothing in Canyon's code (one leak of 640 bytes inside JUCE's Linux
-  OpenGL set-up).
+  white; the name plate is at the left of the case's front and the name is
+  read on it in all four looks and from the hero's corner, with nothing
+  lettered beside it; a mute, a chord and a strike done by hand go to the
+  log and leave the foot of the window empty; an imagined module comes in on
+  the right profile (in the log, counted, not at the foot) and one on a
+  profile of another revision is refused and said at the foot; of a list of
+  MIDI ports with a module on a cable and a twin of the Grid both in it, the
+  module on the cable is the one chosen; the session is written at quit.
+  Run with g++ and with clang; and once under g++'s address and
+  undefined-behaviour sanitizers, which found nothing in the app's code (the
+  one leak of 640 bytes inside JUCE's Linux OpenGL set-up, as before).
 - The app started as a player starts it, twice (this machine has no sound
   card, so it stood still): it came back in the look and view it was left in,
   and "Start afresh next time" set the session aside.
@@ -500,15 +585,23 @@ On the real rig:
   module, and a power cycle, each broke it in the ways described above.
 - 11 December 2026: the command-line Canyon played on the Mac with its own
   six profiles on the Grid, and v0.4's lights were reported right.
+- 11 December 2026, the app (v0.6): it built and ran on the Mac and "mostly
+  works". The Grid did not: it would work for a bit, stall, and work again,
+  with blue lights, "hands: ..." lines at the foot of the window that
+  followed the controls more closely than the sound did, and `#stdoFull`
+  from both EN16s in the Grid Editor's debugger; the same with the Editor
+  shut. The command-line Canyon on the same Grid was snappy. v0.7 is the
+  answer to that, and **v0.7 has not yet been run on the Mac.**
 
 Not checked, and I cannot check from here:
 
-- **The app on a Mac at all.** That it builds there; JUCE's sound and MIDI in
-  place of miniaudio's and RtMidi's; OpenGL as macOS gives it; the menus in
-  the Mac's menu bar; microphone permission; the Babyface chosen by itself;
-  the Grid found and lit through JUCE's MIDI; files dropped on the window;
-  full screen. SF-000 is built the same way from the same stage, which is the
-  reason to expect it to work, not a check that it does.
+- **Whether v0.7 cures the stalls on the real Grid.** What v0.6's host did
+  with doubled and late frames is reproduced here and is gone; that this was
+  what happened on the Mac is an inference from the symptoms, not something
+  seen. If it still stalls, the log says why.
+- **The app's sound, permissions and full screen on the Mac** beyond "mostly
+  works": the Babyface chosen by itself, files dropped on the window, the
+  name plate as macOS's OpenGL draws it.
 - **v0.5 on the real Grid** (the scales, RISE and FALL, the bottom of RING):
   not yet reported.
 - **Real MIDI ports for the clock.** It was proved against simulated time,
@@ -532,7 +625,8 @@ are never freed until you quit: about 0.4 MB a take.
     Source/    the app (JUCE 8): Main.cpp (window, menus, what is remembered, its checks), Desk (the six modules,
                the print, the hand), Player.h (the engine on JUCE's sound and MIDI), Sound (sets), and SF-000's
                3D stage, taken over at its build 153 (Stage, Parts; what was changed is noted at the top of each)
-    assets/    the stage's sheet of wear, and Barlow Condensed (SIL Open Font License, beside it)
+    assets/    the stage's sheet of wear, Barlow Condensed and (for the name plate, as SF-000's badge) Barlow Semi
+               Condensed (SIL Open Font License, beside them)
     CMakeLists.txt, build_app.sh   build the app; build.sh and build_tools.sh build everything else, as before
     grid/      Canyon's own Grid profiles, what makes them, and their tests (README.md there)
     tools/     offline renderer, tests, analysis scripts

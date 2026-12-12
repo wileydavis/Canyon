@@ -54,6 +54,12 @@ public:
     // it is printed on, which stays the look's own.)
     static constexpr int kKeepBoxes = 8;
     void keepColours (const std::vector<juce::Rectangle<float>>& boxes);
+    // (Canyon) The name plate: a small plate standing a little proud of the case's front, with a picture printed on
+    // its face (the instrument's name; transparent where the plate itself shows). x, width: where along the front,
+    // in the screen's units; below: how far under the case's top its own top is; height: how tall. A picture that
+    // is not valid: no plate.
+    void setNamePlate (const juce::Image& art, float x, float width, float below, float height);
+    static constexpr float kNameProud = 5.5f;       // how far it stands out from the case
     // The glow under the case and the warm light up its sides: its colour (round the wheel, 0 to 1)
     // and how bright (0 none, 0.5 as it comes, 1 four times that).
     // pulse: how much it beats with the kick (0 steady; 1 nearly out between hits and three times as bright on one).

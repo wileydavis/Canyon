@@ -357,12 +357,14 @@ void main()
 )";
 
 // Every solid surface. vMat.x says what it is: 0 plain; 1 its top carries the sheet's print;
-// 2 a display (what the sheet shows there is light); 3 a lit key; 4 the case.
+// 2 a display (what the sheet shows there is light); 3 a lit key; 4 the case; 5 (Canyon) the name
+// plate on the case's front: the face it turns to the player carries its own print, uName.
 const char* const kSurfaceFrag = R"(#version 150
 in vec3 vPos; in vec3 vNormal; in float vTop; in vec4 vColour; in vec4 vMat; in vec4 vClip; flat in vec4 vRect; flat in vec2 vId;
 uniform float uInk; uniform vec4 uKeep[8];
 uniform vec3 uEye; uniform vec3 uSun; uniform vec3 uSunCol; uniform vec3 uSky; uniform vec3 uGround; uniform float uFinish;
 uniform sampler2D uSheet; uniform vec4 uSheetMap;
+uniform sampler2D uName; uniform vec4 uNameBox;       // (its left edge, 1 / its width, its top, 1 / its height)
 uniform sampler2DShadow uShadow; uniform mat4 uShadowVP; uniform float uShadowTexel;
 uniform sampler2D uWear; uniform vec2 uWearSpan;
 uniform vec3 uWarm; uniform float uCaseDepth;
@@ -442,6 +444,14 @@ void main()
             show = mix (display ? vColour.rgb : show, ink, cover);
             keep *= smoothstep (0.0, 0.5, cover);          // (Canyon: the print keeps its colour; the ground it is on stays the look's)
         }
+        if (vMat.x > 4.5 && vTop < 0.5 && n.z > 0.7)
+        {
+            // (Canyon) the name plate's face: its letters are print, as a plate's are
+            vec4 p = texture (uName, vec2 ((vPos.x - uNameBox.x) * uNameBox.y, (uNameBox.z - vPos.y) * uNameBox.w));
+            float cover = clamp (p.a, 0.0, 1.0);
+            vec3 ink = cover > 0.002 ? toLinear (clamp (p.rgb / cover, 0.0, 1.0)) : vec3 (0.0);
+            show = mix (show, vec3 (smoothstep (0.02, 0.36, max (ink.r, max (ink.g, ink.b)))), cover);
+        }
         if (vMat.x > 2.5 && vMat.x < 3.5) show = max (show, vec3 (clamp (top * vMat.y * 4.0, 0.0, 1.0)));       // (a lit key is filled in)
         oColour = vec4 (show, keep);
         // (which way: up, or round to which side. A rounded edge is then one line, not a band of them.)
@@ -515,6 +525,16 @@ void main()
             emit = albedo * mix (1.35, 0.80, pale);
             albedo *= 0.10;
         }
+    }
+    if (kind > 4.5 && vTop < 0.5 && n.z > 0.7)
+    {
+        // (Canyon) the name plate's face. The case's front is turned from the light: its letters are given a little
+        // of their own, as enamel that catches the room, so that the name is read from the player's seat.
+        vec4 p = texture (uName, vec2 ((vPos.x - uNameBox.x) * uNameBox.y, (uNameBox.z - vPos.y) * uNameBox.w));
+        float cover = clamp (p.a, 0.0, 1.0);
+        vec3 ink = cover > 0.002 ? toLinear (clamp (p.rgb / cover, 0.0, 1.0)) : vec3 (0.0);
+        albedo = mix (albedo, ink, cover);
+        emit += ink * cover * 0.16;
     }
     if (kind > 2.5 && kind < 3.5) emit += vColour.rgb * vMat.y;
     if (kind > 3.5)
@@ -798,6 +818,8 @@ struct Stage::Impl : public juce::OpenGLRenderer, private juce::AsyncUpdater
 
     // ---- between the threads
     juce::CriticalSection lock;
+    // (Canyon) the name plate: where it is, and its print (px: blue, green, red, alpha, as JUCE keeps a picture; the top row first)
+    struct NamePlate { bool on = false; float x = 0.0f, w = 0.0f, below = 0.0f, h = 0.0f; int pw = 0, ph = 0; std::vector<juce::uint8> px; };
     struct SheetUpdate { int level = 0; juce::Rectangle<int> r; juce::HeapBlock<juce::uint8> px; };
     struct Pending
     {
@@ -806,6 +828,7 @@ struct Stage::Impl : public juce::OpenGLRenderer, private juce::AsyncUpdater
         bool hasTags = false; std::vector<Tag> tags;
         bool dark = false;
         int ink = 0; float inkWeight = 1.0f, inkGlow = 1.0f; float keep[4 * Stage::kKeepBoxes] {};
+        bool hasName = false; NamePlate name;
         // the eye: where home is, where it is to go, and how
         V3 homeEye, homeAt, goalEye, goalAt; bool jump = true, eyeSet = false;
         bool capture = false, snap = false;
@@ -858,6 +881,9 @@ struct Stage::Impl : public juce::OpenGLRenderer, private juce::AsyncUpdater
     std::unique_ptr<juce::OpenGLShaderProgram> pSlab, pTurned, pSlabDepth, pTurnedDepth, pLight, pRoom, pGlow, pDown, pUp, pFinal, pCopy, pTag, pInk, pInkOut;
     GLuint sheetTex = 0, shadowTex = 0, shadowFbo = 0;
     GLuint wearTex = 0;                                 // the wear sheet (the dark instrument's scratches)
+    GLuint nameTex = 0;                                 // (Canyon) the name plate's print
+    NamePlate name;
+    bool nameStale = false;
     static constexpr float kWearSpan = 330.0f;          // how much of a plate the sheet's height covers: about one of the lanes' plates
     float wearSpanX = kWearSpan;
     std::atomic<bool> wearOk { false }, wearShown { true };
@@ -1120,6 +1146,10 @@ struct Stage::Impl : public juce::OpenGLRenderer, private juce::AsyncUpdater
             clearErrors();
         }
 
+        // (Canyon) the name plate's print: nothing until it is given (and given to the card again when the context is new)
+        glGenTextures (1, &nameTex);
+        nameStale = true;
+
         // the shadows: how far everything is from the light, seen from it
         glGenTextures (1, &shadowTex); glBindTexture (GL_TEXTURE_2D, shadowTex);
         glTexImage2D (GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, kShadow, kShadow, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
@@ -1167,7 +1197,7 @@ struct Stage::Impl : public juce::OpenGLRenderer, private juce::AsyncUpdater
         if (quadVbo != 0) glDeleteBuffers (1, &quadVbo);
         quadVao = quadVbo = 0;
         dropBuffers();
-        for (GLuint* t : { &sheetTex, &shadowTex, &wearTex }) if (*t != 0) { glDeleteTextures (1, t); *t = 0; }
+        for (GLuint* t : { &sheetTex, &shadowTex, &wearTex, &nameTex }) if (*t != 0) { glDeleteTextures (1, t); *t = 0; }
         if (shadowFbo != 0) { glDeleteFramebuffers (1, &shadowFbo); shadowFbo = 0; }
         for (auto& t : tags) if (t.tex != 0) glDeleteTextures (1, &t.tex);
         tags.clear();
@@ -1330,6 +1360,8 @@ struct Stage::Impl : public juce::OpenGLRenderer, private juce::AsyncUpdater
         const Parts::Clip all;
         for (Batch* b : { &slabs, &capBig, &capSmall, &baseBig, &baseSmall, &lens, &lensLit }) b->data.clear();
         if (parts.body) slab ({ kEdgeX, kEdgeTop, kW - 2.0f * kEdgeX, kH - kEdgeTop - kEdgeBottom }, -Parts::kCase, Parts::kCase, 26.0f, 4.5f, l.body, dark ? 0.40f : 0.46f, 4.0f, 0.0f, 0.55f, all, 2.0f);        // (the case: powder coat)
+        // (Canyon) the name plate: set a little into the case's front and standing kNameProud out of it
+        if (parts.body && name.on) slab ({ name.x, kH - kEdgeBottom - 1.5f, name.w, Stage::kNameProud + 1.5f }, -(name.below + name.h), name.h, 2.2f, 1.0f, l.badge, 0.4f, 5.0f, 0.0f, 0.0f, all);
         for (const auto& p : parts.plates)
         {
             slab (p.r.expanded (1.3f), p.base + 0.05f, 0.02f, 8.6f, 0.0f, l.pocket, 0.9f, 0.0f, 0.0f, 0.0f, p.clip);       // the pocket it stands in, seen as the gap round it
@@ -1522,6 +1554,8 @@ struct Stage::Impl : public juce::OpenGLRenderer, private juce::AsyncUpdater
         glUniform1i (loc ("uShadow"), 1);
         glUniform1i (loc ("uWear"), 2);
         glUniform2f (loc ("uWearSpan"), wearSpanX, kWearSpan);
+        glUniform1i (loc ("uName"), 3);
+        glUniform4f (loc ("uNameBox"), name.x - kW * 0.5f, name.w > 0.0f ? 1.0f / name.w : 0.0f, -name.below, name.h > 0.0f ? 1.0f / name.h : 0.0f);
         glUniformMatrix4fv (loc ("uShadowVP"), 1, GL_FALSE, sunVP.m);
         glUniform1f (loc ("uShadowTexel"), 1.0f / (float) kShadow);
         {
@@ -1558,6 +1592,7 @@ struct Stage::Impl : public juce::OpenGLRenderer, private juce::AsyncUpdater
             const juce::ScopedLock sl (lock);
             if (pending.hasParts) { parts = std::move (pending.parts); pending.parts = {}; pending.hasParts = false; gotParts = true; }
             if (pending.dark != dark) { dark = pending.dark; gotParts = true; }
+            if (pending.hasName) { name = std::move (pending.name); pending.name = {}; pending.hasName = false; nameStale = true; gotParts = true; shadowStale = true; }
             if (pending.ink != ink || pending.inkWeight != inkWeight || pending.inkGlow != inkGlow || std::memcmp (pending.keep, keep, sizeof (keep)) != 0)
             {
                 ink = pending.ink; inkWeight = pending.inkWeight; inkGlow = pending.inkGlow; std::memcpy (keep, pending.keep, sizeof (keep));
@@ -1582,6 +1617,7 @@ struct Stage::Impl : public juce::OpenGLRenderer, private juce::AsyncUpdater
             if (const auto s = parts.shape(); s != shapeWas) { shapeWas = s; shadowStale = true; }
             sceneStale = true;
         }
+        if (nameStale) sendName();
         if (! updates.empty())
         {
             glActiveTexture (GL_TEXTURE0); glBindTexture (GL_TEXTURE_2D, sheetTex);
@@ -1859,8 +1895,34 @@ struct Stage::Impl : public juce::OpenGLRenderer, private juce::AsyncUpdater
         glFrontFace (GL_CCW);
     }
 
+    // (Canyon) the name plate's print, to the card: at every size down to a point, as the wear is
+    void sendName()
+    {
+        nameStale = false;
+        clearErrors();
+        glActiveTexture (GL_TEXTURE3); glBindTexture (GL_TEXTURE_2D, nameTex);
+        glPixelStorei (GL_UNPACK_ALIGNMENT, 4);
+        const bool have = name.on && name.pw > 0 && name.ph > 0 && name.px.size() == (size_t) name.pw * (size_t) name.ph * 4;
+        const juce::uint8 none[4] = { 0, 0, 0, 0 };
+        if (have) glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, name.pw, name.ph, 0, GL_BGRA, GL_UNSIGNED_BYTE, name.px.data());
+        else glTexImage2D (GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_BGRA, GL_UNSIGNED_BYTE, none);
+        const bool sizes = have && glGetError() == GL_NO_ERROR && glGenerateMipmap != nullptr;
+        if (sizes) glGenerateMipmap (GL_TEXTURE_2D);
+        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sizes ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR); glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (sizes && juce::OpenGLHelpers::isExtensionSupported ("GL_EXT_texture_filter_anisotropic"))
+        {
+            GLfloat most = 1.0f; glGetFloatv (0x84FF, &most);
+            glTexParameterf (GL_TEXTURE_2D, 0x84FE, std::min (8.0f, most));
+        }
+        glActiveTexture (GL_TEXTURE0);
+        clearErrors();
+        sceneStale = true;
+    }
+
     void scene (const M4& vp, int w, int h)
     {
+        glActiveTexture (GL_TEXTURE3); glBindTexture (GL_TEXTURE_2D, nameTex);
         glActiveTexture (GL_TEXTURE0); glBindTexture (GL_TEXTURE_2D, sheetTex);
         glDisable (GL_BLEND); glDisable (GL_CULL_FACE);
         glFrontFace (GL_CW);            // (the shapes here are wound that way round: the outside of each is its front)
@@ -2115,6 +2177,21 @@ void Stage::keepColours (const std::vector<juce::Rectangle<float>>& boxes)
     bool changed = false;
     { const juce::ScopedLock sl (impl->lock); changed = std::memcmp (impl->pending.keep, k, sizeof (k)) != 0; std::memcpy (impl->pending.keep, k, sizeof (k)); }
     if (changed) impl->kick();
+}
+
+void Stage::setNamePlate (const juce::Image& art, float x, float width, float below, float height)
+{
+    Impl::NamePlate n;
+    if (art.isValid() && width > 0.0f && height > 0.0f)
+    {
+        const juce::Image im = art.convertedToFormat (juce::Image::ARGB);
+        const juce::Image::BitmapData bd (im, juce::Image::BitmapData::readOnly);
+        n.on = true; n.x = x; n.w = width; n.below = below; n.h = height; n.pw = bd.width; n.ph = bd.height;
+        n.px.resize ((size_t) bd.width * (size_t) bd.height * 4);
+        for (int y = 0; y < bd.height; ++y) std::memcpy (n.px.data() + (size_t) y * (size_t) bd.width * 4, bd.getLinePointer (y), (size_t) bd.width * 4);
+    }
+    { const juce::ScopedLock sl (impl->lock); impl->pending.name = std::move (n); impl->pending.hasName = true; }
+    impl->kick();
 }
 
 juce::Image& Stage::sheet() { return impl->sheetImg; }
