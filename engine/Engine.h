@@ -18,7 +18,8 @@ struct Note {
         Kept, KeepHold, Back, BackUndone, Started, Struck, Cycle, Muted, Unmuted,
         Chord,                                        // the chord moved, or the scale under it (voice: the degree; a: the scale)
         SessionAsk,                                   // PULSE was held: start or stop recording the session
-        ClockFound, ClockLost, ClockStart, ClockStop, ClockContinue   // another machine's clock (a = its tempo)
+        ClockFound, ClockLost, ClockStart, ClockStop, ClockContinue,  // another machine's clock (a = its tempo)
+        BodyChosen                                    // a voice's RING was pressed: a is the body it has now (BodyAlt)
     };
     Kind kind = Cycle;
     int voice = -1;
@@ -30,7 +31,8 @@ struct ControlEvent {
     // Set, Audition and Snapshot are for scripts, tests and the app shell. SessionRec tells the engine whether
     // the app is recording the session (so it can be shown). Clock*: MIDI clock from another machine; a tick's
     // time is when it arrived, in samples of the engine's own time.
-    enum Type : uint8_t { Abs, EncTicks, EncPush, Btn, Set, Audition, Snapshot, SessionRec, ClockTick, ClockStart, ClockStop, ClockContinue };
+    // Body: give voice id the body numbered value (BodyAlt), as a press of its RING knob would, by name and not by turn.
+    enum Type : uint8_t { Abs, EncTicks, EncPush, Btn, Set, Audition, Snapshot, SessionRec, ClockTick, ClockStart, ClockStop, ClockContinue, Body };
     Type type = Abs;
     uint8_t down = 0;
     int16_t id = 0;       // parameter id; button id for Btn; voice for Audition
@@ -58,6 +60,7 @@ struct Place {
     bool used = false;
     float kept[kNumParams] = {0};
     const TapeData* tape[kVoices] = {nullptr};
+    uint8_t body[kVoices] = {0};      // each voice's body (BodyAlt)
 };
 // Seven places along the TRAIL pot, so that noon is one of them.
 constexpr int kPlaces = 7;
@@ -76,6 +79,7 @@ struct Shown {
     float loopHz[kVoices] = {0};      // if the loop has melted into a note, its pitch; else 0
     float ret[kVoices] = {0};         // what the loop gives back each trip
     float t60[kVoices] = {0};         // how long the body rings, seconds
+    uint8_t body[kVoices] = {0};      // which body the tape plays into (BodyAlt: 0 its own)
     uint32_t strikes[kVoices] = {0};  // strikes so far: a change is a flash
     uint8_t muted[kVoices] = {0};
     uint8_t timeLocked[kVoices] = {0};
@@ -206,6 +210,8 @@ public:
     void setMasterTrim(float g) { master_.setTrim(g); }
     // Tools only: hear one voice alone (-1 = all). The others still run, so the kick still ducks it.
     void setSolo(int v) { solo_ = v; }
+    // which body voice v plays into now (BodyAlt); any thread, a moment's staleness aside
+    int bodyOf(int v) const { return v >= 0 && v < kVoices ? voices_[v].dsp.body() : 0; }
 
 private:
     struct Event {
@@ -375,6 +381,7 @@ private:
     // The tape the trail last asked each strip for (as base_ is for the knobs). A strip follows the trail only
     // when the trail itself asks for another tape there: a take made since rides along until BACK, as a turned knob does.
     const TapeData* baseTape_[kVoices] = {nullptr};
+    uint8_t baseBody_[kVoices] = {0};   // the bodies the trail chose last
     const TapeData* homeTape_[kVoices] = {nullptr};
     float homeKept_[kNumParams] = {0};
     float undo_[kNumParams] = {0};

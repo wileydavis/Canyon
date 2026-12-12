@@ -26,7 +26,7 @@
 namespace canyon {
 
 static const char* const kAppName = "EchoT8pe";
-static const char* const kAppTitle = "EchoT8pe 0.10";
+static const char* const kAppTitle = "EchoT8pe 0.11";
 
 #if JUCE_LINUX
 // (From SF-000, for the checks on Linux.) An X server with no window manager (Xvfb) has never heard the names of

@@ -1055,6 +1055,66 @@ int main() {
         CHECK(a == b && a == c, "with the chord at home on bare fifths, the scale under it changed the sound");
     }
 
+    std::printf("21. a voice's RING press chooses what its tape plays into\n");
+    {
+        auto bodyOf = [](Rig& r, int v) { Shown t, got; bool any = false; r.run(0.05); while (r.e.popShown(t)) { got = t; any = true; } return any ? (int)got.body[v] : -1; };
+        {   // a press steps through the six, and round again
+            Rig r;
+            r.run(0.5);
+            int seen[kBodyAlts + 1];
+            for (int k = 0; k <= kBodyAlts; ++k) { seen[k] = bodyOf(r, HAZE); r.tap(voiceParamId(HAZE, VP_RING)); }
+            bool ok = true;
+            for (int k = 0; k <= kBodyAlts; ++k) ok = ok && seen[k] == k % kBodyAlts;
+            CHECK(ok, "pressing HAZE's RING did not step own, bell, string, metal, wood, tape and round (%d %d %d %d %d %d %d)", seen[0], seen[1], seen[2], seen[3], seen[4], seen[5], seen[6]);
+            CHECK(bodyOf(r, LINE) == BODY_OWN, "another voice's body moved");
+        }
+        // every body on every voice sounds, is no louder or quieter than its own by more than a few dB, and a change
+        // made while it rings does not click
+        for (int v = 0; v < kVoices; ++v) {
+            double own = 0.0;
+            for (int b = 0; b < kBodyAlts; ++b) {
+                Rig r;
+                r.e.setSolo(v);
+                r.e.setAbs(globalParamId(GP_ENERGY), 0.55f);
+                ControlEvent ev; ev.type = ControlEvent::Body; ev.id = (int16_t)v; ev.value = (float)b;
+                r.e.control(ev);
+                r.run(8.0);
+                const size_t from = (size_t)(2.0 * r.fs);
+                const double lvl = 20.0 * std::log10(r.rms(from, r.L.size()) + 1e-12);
+                if (b == 0) own = lvl;
+                CHECK(r.finite() && r.peak() < 1.0f, "%s with the %s body: not finite, or over the ceiling", voiceDef(v).name, bodyName(v, b));
+                const double allowed = (b == BODY_TAPE && v == GROUND) ? 7.0 : 3.5;
+                CHECK(std::fabs(lvl - own) < allowed, "%s with the %s body is %.1f dB from its own", voiceDef(v).name, bodyName(v, b), lvl - own);
+            }
+        }
+        {   // a change while the body rings: no step in the sound
+            Rig r;
+            r.e.setSolo(HAZE);
+            r.run(4.0);
+            const size_t at = r.L.size();
+            r.tap(voiceParamId(HAZE, VP_RING));
+            r.run(0.2);
+            float jump = 0.0f, before = 0.0f;
+            for (size_t i = at - 4800; i < at; ++i) before = std::max(before, std::fabs(r.L[i] - r.L[i - 1]));
+            for (size_t i = at; i < r.L.size(); ++i) jump = std::max(jump, std::fabs(r.L[i] - r.L[i - 1]));
+            CHECK(jump < std::max(0.05f, 3.0f * before), "changing HAZE's body made a step of %.3f (the sound moved by %.3f a sample before)", (double)jump, (double)before);
+        }
+        {   // the session keeps each voice's body
+            const std::string dir = (std::filesystem::temp_directory_path() / "canyon-tests-bodies").string();
+            std::filesystem::remove_all(dir);
+            {
+                Rig r(true, true, dir);
+                ControlEvent ev; ev.type = ControlEvent::Body; ev.id = (int16_t)BED; ev.value = (float)BODY_METAL;
+                r.e.control(ev);
+                r.run(0.1);
+                CHECK(r.e.saveSession(), "the session could not be saved");
+            }
+            Rig r(true, false, dir);
+            CHECK(r.e.loadSession(), "the session could not be picked up");
+            CHECK(bodyOf(r, BED) == BODY_METAL && bodyOf(r, HAZE) == BODY_OWN, "the session did not keep BED on metal (%d)", bodyOf(r, BED));
+        }
+    }
+
     std::printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

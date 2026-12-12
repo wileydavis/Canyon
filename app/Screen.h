@@ -168,10 +168,14 @@ inline void describe(const Shown& s, Described& d) {
         {   // RING
             const int id = voiceParamId(vo, VP_RING);
             d.v[id] = s.value[id];
-            d.t[id] = seconds(s.t60[vo]);
+            // (its value is the body the tape plays into, and how long it rings: press RING for the next body)
+            const std::string body = bodyName(vo, s.body[vo]);
+            d.t[id] = body + " " + seconds(s.t60[vo]);
+            d.u[id] = s.body[vo] == BODY_OWN ? "its own body: press for another" : "press for the next body";
             // (the lowest tenth of the knob: the body fades out, until the tape and its echo are all there is)
-            if (s.value[id] <= 0.004f) { d.t[id] = "no body"; d.u[id] = "the tape alone"; }
-            else if (s.value[id] < kBodyOut) d.u[id] = "body " + pct(s.value[id] / kBodyOut);
+            if (s.body[vo] == BODY_TAPE) { d.t[id] = "tape"; d.u[id] = "no body: press for its own"; }
+            else if (s.value[id] <= 0.004f) { d.t[id] = "no body"; d.u[id] = "the tape alone"; }
+            else if (s.value[id] < kBodyOut) d.u[id] = body + " " + pct(s.value[id] / kBodyOut);
         }
         {   // PRESENCE
             const int id = voiceParamId(vo, VP_PRESENCE);

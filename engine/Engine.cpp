@@ -58,6 +58,7 @@ bool writePlaceFiles(const std::string& stem, const Place& p, double fs) {
         if (!f) return false;
         f << "canyon-place 1\n";
         for (int id = 0; id < kNumParams; ++id) f << "param " << id << " " << p.kept[id] << "\n";
+        for (int v = 0; v < kVoices; ++v) if (p.body[v] != BODY_OWN) f << "body " << v << " " << (int)p.body[v] << "\n";
         for (int v = 0; v < kVoices; ++v) {
             const TapeData* t = p.tape[v];
             if (!t) continue;
@@ -83,6 +84,7 @@ bool readPlaceFiles(const std::string& stem, Place& p, double fs, int n, std::ve
         ss >> word;
         if (word == "param") { int id; float v; if (ss >> id >> v && id >= 0 && id < kNumParams) p.kept[id] = clampf(v, 0.0f, 1.0f); }
         else if (word == "tape") { int v; if (ss >> v && v >= 0 && v < kVoices) hasTape[v] = true; }
+        else if (word == "body") { int v, b; if (ss >> v >> b && v >= 0 && v < kVoices && b >= 0 && b < kBodyAlts) p.body[v] = (uint8_t)b; }
         else if (word == "span") { int v; TapeSpan s; if (ss >> v >> s.x0 >> s.x1 >> s.rate >> s.bpm && v >= 0 && v < kVoices) spans[v].push_back(s); }
     }
     for (int v = 0; v < kVoices; ++v) {
@@ -318,6 +320,7 @@ bool Engine::saveSession() {
     p.used = true;
     for (int i = 0; i < kNumParams; ++i) p.kept[i] = value_[i];
     for (int v = 0; v < kVoices; ++v) p.tape[v] = voices_[v].nextTape ? voices_[v].nextTape : voices_[v].strip.tape();
+    for (int v = 0; v < kVoices; ++v) p.body[v] = (uint8_t)voices_[v].dsp.body();
     bool ok = writePlaceFiles(dataDir_ + "/session", p, fs_);
     for (int i = 0; i < kPlaces; ++i)
         if (places_[i].used) ok = writePlaceFiles(dataDir_ + "/place_" + std::to_string(i), places_[i], fs_) && ok;
@@ -363,6 +366,7 @@ bool Engine::loadSession() {
         voices_[v].strip.setTape(t);
         homeTape_[v] = t;
     }
+    for (int v = 0; v < kVoices; ++v) voices_[v].dsp.setBody(s.body[v]);
     // The trail is where it was. TRAIL's pot is a hand, and until it is felt the world it last chose stands under
     // the session. What the session holds beyond that world is wander, exactly as it was when Canyon stopped:
     // BACK drops it, the trail carries it, and nothing is lost by a pot being read where it stands.
@@ -380,7 +384,7 @@ bool Engine::loadSession() {
                 if (!isKept(id)) continue;
                 base_[id] = paramIsStepped(id) ? T.kept[id] : A.kept[id] + (B.kept[id] - A.kept[id]) * mix;
             }
-            for (int v = 0; v < kVoices; ++v) baseTape_[v] = T.tape[v];
+            for (int v = 0; v < kVoices; ++v) { baseTape_[v] = T.tape[v]; baseBody_[v] = T.body[v]; }
         }
     }
     updateControlRate();
@@ -542,6 +546,9 @@ void Engine::drainControls() {
                 if (e.id >= 0 && e.id < kVoices) fire(e.id, Event{0.0, 0.9f, Event::Strike, 3});
                 break;
             case ControlEvent::Snapshot: snapshot(); break;
+            case ControlEvent::Body:
+                if (e.id >= 0 && e.id < kVoices) { voices_[e.id].dsp.setBody((int)e.value); note(Note::BodyChosen, e.id, e.value); }
+                break;
         }
     }
 }
@@ -608,6 +615,12 @@ void Engine::applyPush(int id, bool down) {
         } else if (down && p == VP_TIME) {
             value_[id] = timeNearestSpotParam(value_[id]);   // fall into the nearest clean ratio
             undoValid_ = false;
+        } else if (down && p == VP_RING) {
+            // the next body: its own, bell, string, metal, wood, the tape alone, and round again
+            Voice& V = voices_[v];
+            const int b = (V.dsp.body() + 1) % kBodyAlts;
+            V.dsp.setBody(b);
+            note(Note::BodyChosen, v, (float)b);
         } else if (down && p == VP_PRESENCE) {
             // Stop striking; what is already in the loops rings out. Again: back on its next strike.
             Voice& V = voices_[v];
@@ -930,6 +943,12 @@ void Engine::applyTrail(float u, bool forceTapes) {
         if (rec_.st != Rec::Idle && rec_.voice == v) continue;
         voices_[v].nextTape = want == voices_[v].strip.tape() ? nullptr : want;   // on that voice's next strike
     }
+    // the bodies as a stepped knob: changed only when the trail itself asks for another here
+    for (int v = 0; v < kVoices; ++v) {
+        const uint8_t want = T.body[v];
+        if (want != baseBody_[v] || forceTapes) voices_[v].dsp.setBody(want);
+        baseBody_[v] = want;
+    }
     undoValid_ = false;
     worldVersion_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -940,6 +959,7 @@ void Engine::keep() {
     p.used = true;
     for (int id = 0; id < kNumParams; ++id) { p.kept[id] = value_[id]; if (isKept(id)) base_[id] = value_[id]; }
     for (int v = 0; v < kVoices; ++v) { p.tape[v] = voices_[v].nextTape ? voices_[v].nextTape : voices_[v].strip.tape(); baseTape_[v] = p.tape[v]; }
+    for (int v = 0; v < kVoices; ++v) { p.body[v] = (uint8_t)voices_[v].dsp.body(); baseBody_[v] = p.body[v]; }
     trailLo_ = trailHi_ = -1;
     undoValid_ = false;
     note(Note::Kept, idx);
@@ -1457,6 +1477,7 @@ void Engine::publish() {
         s.loopHz[v] = V.melt ? (float)(fs_ / V.delaySamples) : 0.0f;
         s.ret[v] = V.g;
         s.t60[v] = V.tune.t60;
+        s.body[v] = (uint8_t)V.dsp.body();
         s.strikes[v] = strikes_[v];
         s.muted[v] = V.muted ? 1 : 0;
         s.timeLocked[v] = V.timeLocked > 0.5f ? 1 : 0;

@@ -16,6 +16,7 @@
 //   6.8  fader LINE 0 1 1.5 [lin|ease|wobble]   move a tape fader like a hand, in fader steps
 //   9    tap LINE             a short press of the same knob: out of record
 //   9    mute LINE            press LINE's PRESENCE knob (again to bring it back)
+//   9    body HAZE string     give a voice a body: own bell string metal wood tape (as pressing its RING does)
 //   10   btn STRIKE [hold]    press a button, optionally holding it for some seconds
 //   12   keep                 hold KEEP long enough to store the world at the nearest place
 //
@@ -152,6 +153,17 @@ struct Script {
                 int id = voiceParamId(v, cmd == "MUTE" ? VP_PRESENCE : VP_WHEN);
                 add(t, mk(ControlEvent::EncPush, id, 0.0f, true));
                 add(t + (cmd == "ARM" ? 0.62 : 0.08), mk(ControlEvent::EncPush, id, 0.0f, false));
+            } else if (cmd == "BODY") {
+                std::string b;
+                if (!(ss >> a >> b)) return fail("body needs a voice and a body (own bell string metal wood tape)");
+                int v = findVoice(a);
+                if (v < 0) return fail("no voice called '" + a + "'");
+                static const char* names[kBodyAlts] = {"OWN", "BELL", "STRING", "METAL", "WOOD", "TAPE"};
+                int k = -1;
+                for (int i = 0; i < kBodyAlts; ++i) if (upper(b) == names[i]) k = i;
+                if (k < 0) return fail("no body called '" + b + "'");
+                ControlEvent e; e.type = ControlEvent::Body; e.id = (int16_t)v; e.value = (float)k;
+                add(t, e);
             } else if (cmd == "KEEP") {
                 add(t, mk(ControlEvent::Btn, BTN_KEEP, 0.0f, true));
                 add(t + 0.7, mk(ControlEvent::Btn, BTN_KEEP, 0.0f, false));
@@ -248,6 +260,7 @@ inline const char* noteText(const Note& n, char* buf, size_t len) {
         case Note::NothingWritten: std::snprintf(buf, len, "%s: nothing written", vn); break;
         case Note::Busy: std::snprintf(buf, len, "%s: still printing the last pass", vn); break;
         case Note::Kept: std::snprintf(buf, len, "kept at place %d of %d", n.voice + 1, kPlaces); break;
+        case Note::BodyChosen: std::snprintf(buf, len, "%s plays into: %s", vn, bodyName(n.voice, (int)n.a)); break;
         case Note::KeepHold: std::snprintf(buf, len, "KEEP held - turn TRAIL to choose the place, let go to keep"); break;
         case Note::Back: std::snprintf(buf, len, "back to the trail (BACK again to undo)"); break;
         case Note::BackUndone: std::snprintf(buf, len, "wander restored"); break;

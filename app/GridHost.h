@@ -1007,6 +1007,12 @@ private:
                 return P(sel_[v < 4 ? 0 : 1] == v ? stSelected : stLevel, 4 + (int)std::lround(40.0 * at / (kWhenCount - 1)));   // amber: the voice its side's EN16 is showing
             }
         }
+        // RING: red on its own body, amber on another (pressed to choose it), dark at "tape"
+        if (id < kVoices * VP_COUNT && id % VP_COUNT == VP_RING) {
+            const int b = s.body[id / VP_COUNT];
+            if (b == BODY_TAPE) return P(stLevel, 3);
+            if (b != BODY_OWN) return P(stSelected, std::max(12, level(s.value[id])));
+        }
         if (id == globalParamId(GP_PULSE) && s.sessionRec) return P(stArmed, 0);      // the session is being recorded: blinking, as record does
         return P(stLevel, level(s.value[id]));
     }

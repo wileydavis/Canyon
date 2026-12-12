@@ -7,7 +7,8 @@
 namespace canyon {
 class Engine;
 // Lay a folder's sounds on the strips. live: Canyon is playing. Returns how many voices got one; lines say which.
-int loadSet(Engine&, const std::string& dir, double fs, std::vector<std::string>& lines, bool live);
+// bodies (if given): for each voice the body the set was saved with (BodyAlt), or -1 where it does not say.
+int loadSet(Engine&, const std::string& dir, double fs, std::vector<std::string>& lines, bool live, std::vector<int>* bodies = nullptr);
 // Lay one sound file on one voice's strip. Returns nothing if it went on, or why it did not; line says what went where.
 std::string loadOne(Engine&, int voice, const std::string& path, double fs, bool live, std::string& line);
 // Can this file be laid on a strip at all (by its name)?

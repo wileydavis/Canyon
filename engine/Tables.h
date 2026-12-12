@@ -316,6 +316,21 @@ inline const char* degreeName(const Scale& s, int degree) {
 // ----------------------------------------------------------------------------
 enum BodyKind { BODY_MODAL = 0, BODY_COMB };
 
+// What a voice's tape plays into, chosen by pressing its RING knob: its own body (as it was made), or one of
+// the others any voice may take. RING still sets how long it rings.
+//   BELL    modes on the chord's tones, each with a partial above: struck glass, bells
+//   STRING  two strings at pitch, root and fifth: plucked, bowed, a sitar's buzz with HEAT
+//   METAL   six partials that belong to no chord, each a pair a hair apart: plate, gong, cymbal
+//   WOOD    a bar's three modes, damped hard: a knock, a log, a skin
+//   TAPE    nothing: the tape and its echoes alone, whatever RING says
+enum BodyAlt { BODY_OWN = 0, BODY_BELL, BODY_STRING, BODY_METAL, BODY_WOOD, BODY_TAPE, kBodyAlts };
+inline const char* bodyName(int voice, int alt) {
+    static const char* own[8] = {"kick", "drum", "crack", "shimmer", "sub string", "strum", "arp", "glass"};
+    static const char* other[kBodyAlts] = {"", "bell", "string", "metal", "wood", "tape"};
+    if (alt <= BODY_OWN || alt >= kBodyAlts) return own[std::clamp(voice, 0, 7)];
+    return other[alt];
+}
+
 struct VoiceDef {
     const char* name;
     BodyKind kind;        // struck things ring in modes; sung things are loops at pitch rate

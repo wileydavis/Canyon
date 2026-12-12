@@ -6,6 +6,22 @@ rhythm, one too fast to count is a note, many at once is a room. The six Grid
 modules are the whole instrument; a screen is there to learn it by, and to be
 put away.
 
+v0.11 (12 December): **six bodies for every voice.** Press a voice's RING
+knob, on the Grid or on the screen, and its tape plays into the next body:
+its own (kick, drum, crack, shimmer, sub string, strum, arp, glass), then
+bell (modes on the chord's tones), string (root and fifth, dark in the lows
+and bright in the highs), metal (six partials on no chord, each a pair a
+hair apart: plate, gong), wood (a bar's three modes, damped hard: RING sets
+how hard, from a thud to a log), tape (no body at all), and round again.
+RING still sets how long it rings. On the Grid RING is red on the voice's own
+body, amber on another, and dark on tape; on the screen RING's value names
+the body. Changing over fades the old body out and the new one in, in a few
+milliseconds. Each body is levelled on each voice against the voice's own
+(`tools/bodies.sh` measures it). The session keeps each voice's body, so do
+the places KEEP keeps and the trail, and a saved set (`bodies.txt` beside the
+sounds). Scores can say `4 body HAZE string`. No profiles to load.
+`deliver/bodies` has HAZE, KNOCK and BED each going through the six.
+
 v0.10 (12 December): **echoes you can hear.** Two things kept them faint.
 An echo longer than the gap between a voice's strikes (a bar of echo on a
 voice struck every beat: a polyrhythm) lost RETURN's whole reach on every
@@ -571,7 +587,7 @@ when moved fast; how the knobs feel.
 Checked here, on Linux, with g++ 13 (the engine, the tools and the app also
 build with clang 18):
 
-- `canyon-tests`, 441 checks. The engine (silent until STRIKE; identical runs
+- `canyon-tests`, 543 checks. The engine (silent until STRIKE; identical runs
   identical to the sample; never past -1 dBFS under a storm of every control;
   takes, backwards takes, silent rewind; STRIKE, CHOKE, mute; levelling; the
   screen told the truth), the Grid host against six imagined modules through

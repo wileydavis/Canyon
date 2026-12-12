@@ -192,7 +192,14 @@ public:
             {
                 const std::lock_guard<std::mutex> one (setLock);
                 std::vector<std::string> lines;
-                const int n = loadSet (engine, path, fs, lines, true);
+                std::vector<int> bodies;
+                const int n = loadSet (engine, path, fs, lines, true, &bodies);
+                for (int v = 0; v < (int) bodies.size(); ++v)
+                    if (bodies[(size_t) v] >= 0)
+                    {
+                        ControlEvent ev; ev.type = ControlEvent::Body; ev.id = (int16_t) v; ev.value = (float) bodies[(size_t) v];
+                        const std::lock_guard<std::mutex> g (ctlLock); engine.control (ev);
+                    }
                 juce::String all = n > 0 ? "set \"" + name + "\": " + juce::String (n) + (n == 1 ? " strip" : " strips") + " laid on" : "set \"" + name + "\": no sound files found in it";
                 for (const auto& l : lines) logged (juce::String (juce::CharPointer_UTF8 (l.c_str())));
                 juce::MessageManager::callAsync ([this, all] { said (all); });

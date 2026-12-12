@@ -14,10 +14,24 @@
 #include "../engine/Wav.h"
 #include "../app/Samples.h"
 #include "Sound.h"
+#include <fstream>
 
 namespace canyon {
 
-int loadSet(Engine& e, const std::string& dir, double fs, std::vector<std::string>& lines, bool live) {
+int loadSet(Engine& e, const std::string& dir, double fs, std::vector<std::string>& lines, bool live, std::vector<int>* bodies) {
+    // (the bodies the voices played into when the set was saved, if it says: "bodies.txt", a line a voice)
+    if (bodies != nullptr) {
+        bodies->assign(kVoices, -1);
+        std::ifstream f(dir + "/bodies.txt");
+        std::string voice, body;
+        while (f >> voice >> body)
+            for (int v = 0; v < kVoices; ++v) {
+                std::string n = voiceDef(v).name;
+                for (auto& c : n) c = (char)std::tolower((unsigned char)c);
+                if (n != voice) continue;
+                for (int b = 0; b < kBodyAlts; ++b) { std::string bn = bodyName(v, b); for (auto& c : bn) if (c == ' ') c = '_'; if (bn == body || (b == BODY_OWN && body == "own")) (*bodies)[(size_t)v] = b; }
+            }
+    }
     return samples::load(e, dir, 8.0, fs, lines, live);
 }
 
@@ -63,6 +77,13 @@ int saveSet(const Engine& e, const std::string& dir, double fs, std::vector<std:
         for (auto& c : name) c = (char)std::tolower((unsigned char)c);
         const std::string path = dir + "/" + std::to_string(v + 1) + " " + name + ".wav";
         if (writeWavFloat(path, mono.data(), mono.size(), 1, (int)std::lround(fs))) { ++n; lines.push_back("  " + std::string(voiceDef(v).name) + " -> " + std::to_string(v + 1) + " " + name + ".wav"); }
+    }
+    // and the body each voice plays into, so the set comes back sounding as it was saved
+    std::ofstream f(dir + "/bodies.txt");
+    for (int v = 0; v < kVoices; ++v) {
+        std::string name = voiceDef(v).name, body = e.bodyOf(v) == BODY_OWN ? "own" : bodyName(v, e.bodyOf(v));
+        for (auto& c : name) c = (char)std::tolower((unsigned char)c);
+        f << name << " " << body << "\n";
     }
     return n;
 }

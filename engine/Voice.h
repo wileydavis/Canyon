@@ -144,7 +144,9 @@ public:
         v_ = voice;
         def_ = &voiceDef(voice);
         modal_.prepare(fs);
-        if (def_->kind == BODY_COMB) for (auto& c : comb_) c.prepare(fs, voice == DEEP ? 28.0f : 60.0f);
+        // (every voice may be given a string: GROUND's goes down to 43 Hz)
+        for (auto& c : comb_) c.prepare(fs, 28.0f);
+        alt_ = want_ = BODY_OWN; swap_ = 1.0f;
         tapBuf_.assign(4096, 0.0f);
         tapW_ = 0;
         dryHp_.setHP(def_->dryHP, 0.707, fs);
@@ -205,19 +207,30 @@ public:
     }
     // LINE: each echo takes the next tone up.
     void echoStep(const VoiceTune& t) {
-        if (v_ != LINE) return;
+        if (v_ != LINE || alt_ != BODY_OWN) return;
         active_ = (active_ + 1) & 3;
         lineTone_[active_] = arp(t, ++lineStep_);
         tune(t);
     }
 
+    // Which body the tape plays into (BodyAlt). The one ringing now fades out over a few milliseconds and the new
+    // one comes in silent, so nothing clicks.
+    void setBody(int alt) { want_ = std::clamp(alt, 0, kBodyAlts - 1); }
+    int body() const { return want_; }
+
     void tune(const VoiceTune& t) {
+        last_ = t; haveLast_ = true;
         const float t60 = t.choked ? std::min(t.t60, 0.06f) : t.t60;
-        bodyWant_ = t.body;
+        bodyWant_ = alt_ == BODY_TAPE ? 0.0f : t.body;
         const float w = def_->width;
         static const Chord bare = {2, {1.0f, 1.5f, 2.0f, 3.0f}, "bare fifths"};
         const Chord& ch = t.chord ? *t.chord : bare;
         invMul_ = 1.0f / t.mul;
+        if (alt_ != BODY_OWN) {
+            tuneOther(t, t60, ch);
+            if (std::fabs(t.slotRelax - relax_) > 0.02f) setSlots(t.slotRelax);
+            return;
+        }
         switch (v_) {
             case GROUND: {
                 f0_ = foldInto(useFifth_ ? t.sub * 1.5f : t.sub, 43.0f);
@@ -307,8 +320,76 @@ public:
         if (def_->kind == BODY_MODAL) modal_.retune(t.mul * sweep_);
         if (std::fabs(t.slotRelax - relax_) > 0.02f) setSlots(t.slotRelax);
     }
+
+    // The bodies any voice may take, in the voice's own register.
+    void tuneOther(const VoiceTune& t, float t60, const Chord& ch) {
+        const float w = def_->width;
+        holdOctave(t.sub);
+        f0_ = t.sub * oct_;
+        // (each body's level on each voice, so that a body changed is not a volume changed: dB, measured with the
+        // starter tapes against the voice's own body, `tools/bodies.sh`)
+        static const float trimDb[kVoices][kBodyAlts] = {
+            //  own   bell    string  metal   wood    tape
+            {0.0f,  0.3f,   8.6f,   0.0f,   6.0f,  10.1f},    // GROUND
+            {0.0f,  0.3f,   2.1f,  -1.1f,   3.3f,   8.9f},    // KNOCK
+            {0.0f,  6.9f,  -0.2f,   2.7f,   7.0f,   1.0f},    // SNAP
+            {0.0f,  7.1f,   3.8f,   2.9f,   7.3f,   7.6f},    // DUST
+            {0.0f,-11.4f,  -5.1f, -13.3f,  -2.6f,   1.0f},    // DEEP
+            {0.0f, -2.7f,   3.4f,  -9.9f,   1.9f,   1.4f},    // BED
+            {0.0f, -4.8f,  -4.2f, -12.2f,  -1.9f,  -2.1f},    // LINE
+            {0.0f,  2.1f,  18.4f,  -2.9f,   8.1f,   1.6f}};   // HAZE
+        otherGain_ = dbToLin(trimDb[std::clamp(v_, 0, kVoices - 1)][alt_]);
+        switch (alt_) {
+            case BODY_BELL: {
+                // each chord tone, and a bell's minor-third-and-octave partial above it
+                const int n = std::min(ch.n == 2 ? 3 : ch.n, 4);
+                modal_.setCount(n * 2);
+                for (int i = 0; i < n; ++i) {
+                    const float f = f0_ * ch.r[i];
+                    const float tilt = std::min(1.0f, 900.0f / f);
+                    modal_.setMode(2 * i, f, 0.8f * (1.0f - 0.12f * (float)i), t60, (i & 1) ? w : -w);
+                    modal_.setMode(2 * i + 1, f * 2.4f, 0.3f * tilt, t60 * 0.45f, (i & 1) ? -w : w);
+                }
+                modal_.retune(t.mul * sweep_);
+                break;
+            }
+            case BODY_STRING: {
+                // dark in the lows, bright in the highs, as a string is
+                const float damp = clampf(f0_ * 14.0f, 500.0f, 6500.0f);
+                comb_[0].tune(f0_, t60, damp);
+                comb_[1].tune(f0_ * 1.5f, t60 * 0.8f, damp);
+                break;
+            }
+            case BODY_METAL: {
+                // not on the chord: its lowest partial on the root, the rest wherever metal puts them
+                const float m = f0_ < 110.0f ? f0_ * 4.0f : f0_ < 220.0f ? f0_ * 2.0f : f0_;
+                static const float ratio[6] = {1.0f, 1.483f, 1.932f, 2.546f, 2.954f, 3.607f};
+                static const float amp[6] = {1.0f, 0.8f, 0.7f, 0.55f, 0.45f, 0.35f};
+                modal_.setCount(12);
+                for (int i = 0; i < 6; ++i) {
+                    const float ti = t60 * (1.0f - 0.11f * (float)i);
+                    modal_.setMode(2 * i, m * ratio[i], amp[i], ti, -w);
+                    modal_.setMode(2 * i + 1, m * ratio[i] * 1.0045f, amp[i], ti * 0.92f, w);
+                }
+                modal_.retune(t.mul * sweep_);
+                break;
+            }
+            case BODY_WOOD: {
+                // a bar's modes (1, 3.9, 9.2), damped: RING sets how hard, from a skin's thud to a log's knock
+                const float tw = clampf(0.04f + 0.18f * t60, 0.04f, 0.45f);
+                modal_.setCount(4);
+                modal_.setMode(0, f0_, 1.0f, tw, -0.3f * w);
+                modal_.setMode(1, f0_ * 3.93f, 0.45f, tw * 0.45f, 0.3f * w);
+                modal_.setMode(2, f0_ * 9.2f, 0.18f, tw * 0.25f, -0.3f * w);
+                modal_.setMode(3, f0_ * 1.007f, 0.5f, tw * 0.8f, 0.3f * w);
+                modal_.retune(t.mul * sweep_);
+                break;
+            }
+            default: modal_.setCount(0); break;      // TAPE
+        }
+    }
     // GROUND: the pitch sweep of a strike, applied on top of the tuning, at audio rate.
-    void sweep(float mul, float commonMul) { sweep_ = mul; modal_.retune(commonMul * mul); }
+    void sweep(float mul, float commonMul) { sweep_ = mul; if (alt_ == BODY_OWN ? def_->kind == BODY_MODAL : (alt_ != BODY_STRING && alt_ != BODY_TAPE)) modal_.retune(commonMul * mul); }
     void damp(int samples) { modal_.damp(samples); }
     float fundamental() const { return f0_; }
     // Offline levelling measures what goes into the drive stages, so a take is always driven the same amount.
@@ -317,13 +398,34 @@ public:
     // x: what reaches the body (strike and echoes). echoOnly: for the kick, whose
     // echoes are its click and never its sub; they join the raw tape, not the body.
     inline void process(float x, float echoOnly, float& L, float& R) {
+        // another body asked for: the one ringing fades out, the change is made, the new one comes in
+        if (want_ != alt_) {
+            swap_ -= 1.0f / (0.006f * (float)fs_);
+            if (swap_ <= 0.0f) {
+                swap_ = 0.0f;
+                alt_ = want_;
+                modal_.reset();
+                for (auto& c : comb_) c.reset();
+                if (haveLast_) tune(last_);
+            }
+        } else if (swap_ < 1.0f) swap_ = std::min(1.0f, swap_ + 1.0f / (0.004f * (float)fs_));
         float e = x;
         if (v_ == SNAP || v_ == BED) {
             tapBuf_[(size_t)tapW_] = x;
-            if (v_ == SNAP) e = x + 0.8f * tap(0.009f) + 0.6f * tap(0.019f);   // three heads: a flam from any take
+            if (v_ == SNAP && alt_ == BODY_OWN) e = x + 0.8f * tap(0.009f) + 0.6f * tap(0.019f);   // three heads: a flam from any take
         }
         float bl = 0.0f, br = 0.0f;
-        if (def_->kind == BODY_MODAL) {
+        if (alt_ != BODY_OWN) {
+            if (alt_ == BODY_STRING) {
+                const float a = comb_[0].tick(e, invMul_), b = comb_[1].tick(e, invMul_) * 0.55f;
+                const float p = def_->width;
+                bl = (a * (1.0f + p) + b * (1.0f - p)) * otherGain_;
+                br = (a * (1.0f - p) + b * (1.0f + p)) * otherGain_;
+            } else if (alt_ != BODY_TAPE) {
+                modal_.process(e, bl, br);
+                bl *= otherGain_; br *= otherGain_;
+            }
+        } else if (def_->kind == BODY_MODAL) {
             modal_.process(e, bl, br);
         } else if (v_ == BED) {
             // strummed: each tone hears the blow fifteen milliseconds after the one below
@@ -350,8 +452,8 @@ public:
         bodyNow_ += 0.002f * (bodyWant_ - bodyNow_);
         const float out = 1.0f - bodyNow_;
         const float in = e + echoOnly, thin = dryHp_.process(in);
-        const float d = (thin + (in - thin) * out) * (dryGain_ + (rawGain_ - dryGain_) * out);
-        float l = bl * bodyNow_ + d, r = br * bodyNow_ + d;
+        const float d = (thin + (in - thin) * out) * (dryGain_ + (rawGain_ - dryGain_) * out) * (alt_ == BODY_TAPE ? otherGain_ : 1.0f);
+        float l = bl * bodyNow_ * swap_ + d, r = br * bodyNow_ * swap_ + d;
         if (v_ == GROUND && !measuring_) {
             // the kick is driven after its body, lopsided, so it has a flat top and harmonics a small speaker can find
             const float m = 0.5f * (l + r);
@@ -401,6 +503,10 @@ private:
     int active_ = 0, lineStep_ = 0;
     float oct_ = 0.0f, tone_ = 1.0f, f0_ = 100.0f, invMul_ = 1.0f, sweep_ = 1.0f;
     bool useFifth_ = false, inv_ = false, measuring_ = false;
+    int alt_ = BODY_OWN, want_ = BODY_OWN;      // the body now; the one asked for
+    float swap_ = 1.0f, otherGain_ = 1.0f;      // the body's share while changing over; a chosen body's level
+    VoiceTune last_;
+    bool haveLast_ = false;
 };
 
 } // namespace canyon
