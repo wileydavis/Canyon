@@ -6,6 +6,17 @@ rhythm, one too fast to count is a note, many at once is a room. The six Grid
 modules are the whole instrument; a screen is there to learn it by, and to be
 put away.
 
+v0.8 (12 December): **the desk reads quieter and moves smoother.** Each knob
+and fader is labelled with its own name only (WHEN, RETURN, TAPE: the column
+says whose) and its value only. Turn a knob or move a fader, on the screen or
+on the Grid, and a box with its name, value and what that means rises over
+it for a moment, as in SF-000. Knobs and faders are drawn where the browser
+screen drew them (a stepped knob at its step) and eased there, at 60 frames
+a second, instead of jumping to each new reading. While the session is
+recorded a red RECORDING sign with the running time stands at the head of
+the window. And the app has an icon (`assets/icon.png`, drawn by
+`assets/make_icon.py`).
+
 v0.7.1 (after fifteen minutes on the real Grid, 11 December, and an outside
 audit of v0.7): when the Grid goes to another page, or goes quiet altogether,
 the foot of the window now says so (it had only gone to the log, and the Grid
@@ -476,7 +487,7 @@ on the root or the fifth, whichever falls between 43 and 64 Hz.
 1. `git pull`, then `./build_app.sh`. If it does not build, the last twenty
    lines it prints are what I need.
 2. `./build_app.sh check`: its window opens for a few seconds and closes, and
-   it prints "72 checks, 0 failed", or which ones did.
+   it prints "76 checks, 0 failed", or which ones did.
 3. Open it with the Grid plugged in. The line at the foot of the window should
    name the Babyface and the Grid. STRIKE: the lights on the screen are the
    Grid's own, so they should move together. Turn a knob on the Grid and the
@@ -564,7 +575,7 @@ build with clang 18):
   in, and a detent heard twice is taken once. (The same three tests against
   v0.6's host: modules refused as "the same profile is on two modules", and
   on the cold start none of the six gets in.)
-- **The app's own checks** (`./build_app.sh check`, 72 of them), on a virtual
+- **The app's own checks** (`./build_app.sh check`, 76 of them), on a virtual
   display with a software renderer and no sound card: the stage draws; the
   case's margin is the same on all four sides and the modules stand evenly
   apart; every control is found under the pointer where it is drawn, in each

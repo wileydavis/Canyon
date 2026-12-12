@@ -26,7 +26,7 @@
 namespace canyon {
 
 static const char* const kAppName = "EchoT8pe";
-static const char* const kAppTitle = "EchoT8pe 0.7.1";
+static const char* const kAppTitle = "EchoT8pe 0.8";
 
 #if JUCE_LINUX
 // (From SF-000, for the checks on Linux.) An X server with no window manager (Xvfb) has never heard the names of
@@ -683,6 +683,32 @@ public:
 
         // What a hand on a control brings about is written in the log, and not at the foot of the window. Only what
         // was asked for at the screen is answered there, and a module that needs a hand (the wrong profile on it).
+        // A knob turned on the screen, or on the Grid: a box with its value over it for a moment, as SF-000's; and
+        // the sign at the head of the window while the session is recorded
+        stage ("the value boxes");
+        {
+            wait (1400); desk.refresh();
+            check (desk.boxesUp() == 0, "a value box is up with no hand on anything (" + juce::String (desk.boxesUp()) + ")");
+            desk.hand (desk.pointOf ("GROUND RETURN"), desk.pointOf ("GROUND RETURN").translated (0.0f, -60.0f)); run();
+            check (desk.boxesUp() == 1, "a knob turned on the screen has no value box over it (" + juce::String (desk.boxesUp()) + ")");
+            player.moved (globalParamId (GP_ENERGY));            // (as the Grid's ENERGY fader would)
+            desk.refresh();
+            check (desk.boxesUp() == 2, "a fader moved from the Grid has no value box over it");
+            desk.pretendRecording (134.0);
+            for (int i = 0; i < 6; ++i) { wait (60); desk.refresh(); }      // (a box comes up over a few frames)
+            const juce::Image both = desk.shot (60000);
+            if (const auto dir = pictures; dir.isNotEmpty() && both.isValid())
+            {
+                juce::File (dir).createDirectory();
+                juce::PNGImageFormat png;
+                juce::FileOutputStream os (juce::File (dir).getChildFile ("check-boxes.png"));
+                if (os.openedOk()) { os.setPosition (0); os.truncate(); png.writeImageToStream (both, os); }
+            }
+            desk.pretendRecording (-1.0);
+            wait (1400); desk.refresh();
+            check (desk.boxesUp() == 0, "the value boxes did not go a moment after the hands left (" + juce::String (desk.boxesUp()) + ")");
+        }
+
         stage ("what is said, and where");
         {
             auto logged = [this] { return logFile.loadFileAsString(); };

@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # EchoT8pe: the instrument with a window. (The instrument inside it is the one the rest of this repository calls
 # Canyon. The command-line Canyon, its tests and its tools are built by ./build.sh and ./build_tools.sh as before,
 # and need none of this.)
-project(EchoT8peApp VERSION 0.7.1)
+project(EchoT8peApp VERSION 0.8.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -19,6 +19,7 @@ juce_add_gui_app(EchoT8pe
     COMPANY_NAME                "Strange Frequencies"
     COMPANY_WEBSITE             "https://strangefrequencies.fm"
     BUNDLE_ID                   "fm.strangefrequencies.echot8pe"
+    ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/assets/icon.png"
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT  "EchoT8pe records what comes into your audio interface onto its strips of tape.")
 

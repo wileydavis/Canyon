@@ -6,6 +6,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
+#include <map>
 #include <memory>
 
 #include "Parts.h"
@@ -70,6 +71,9 @@ public:
     juce::Point<float> namePlatePoint (float along, float down) const;
     // the line at the foot of the window, as it stands (for the checks: empty once it has been cleared)
     juce::String foot() const { return line; }
+    // how many value boxes are up (as of the last frame); and the recording sign shown as if recording (secs < 0: as it is)
+    int boxesUp() const { return boxesShown; }
+    void pretendRecording (double secs) { pretendSecs = secs; }
 
     // where things are, in the stage's units (for the checks)
     struct Spot { int module = 0, element = 0; char kind = 'e'; float cx = 0, cy = 0; float y0 = 0, y1 = 0; int ctl = -1, push = -1, button = -1; juce::String name; };
@@ -80,7 +84,7 @@ private:
     void layout();
     void buildParts (const Shown&, bool have);
     void printStatic();
-    void printValues (const Shown&, bool have, bool everything);
+    void printValues (const Shown&, bool have, bool everything, const screen::Described&);
     void printTape (int voice, const Shown&, bool everything);
     // What is on a strip of tape, in slices from its start to its end: how loud each slice is, and how its sound
     // divides between lows, middle and highs. Worked out once for each tape (a tape does not change; a take makes a new one).
@@ -88,10 +92,27 @@ private:
     struct TapeLook { const TapeData* tape = nullptr; std::array<float, kTapeSlices> loud {}; std::array<std::array<float, 3>, kTapeSlices> band {}; };
     const TapeLook& lookAtTape (int voice, const TapeData*);
     juce::Rectangle<float> tapePane (const Spot&) const;
+    static juce::String shortName (const Spot&);
     juce::Colour ledColour (int state, int level, bool& on) const;
     const Spot* spotAt (juce::Point<float> units) const;
     juce::Rectangle<float> moduleRect (int module) const;
     void clearUnits (juce::Rectangle<float> r);
+    // What each control is drawn at: the place the browser screen drew it at (a stepped knob at its step), eased
+    // toward over a few frames so that the hand's small jumps and the Grid's 40 ms steps do not show as jerks.
+    void ease (const Shown&, bool have, const screen::Described&);
+    std::array<float, kNumParams> pos {};
+    bool posSet = false;
+    double posAt = 0.0;
+    // the boxes with a value in them, over the knobs and faders a hand has just moved (as SF-000's)
+    void valueBoxes (const Shown&, bool have, const screen::Described&, std::vector<sf0::Stage::Tag>&);
+    juce::Image valueBox (int ctl, const Spot&, const screen::Described&);
+    struct Pic { juce::String key; juce::Image image; juce::uint32 stamp = 0; };
+    std::map<int, Pic> pics;
+    int boxesShown = 0;
+    double pretendSecs = -1.0;
+    juce::uint32 picStamp = 100;
+    // the sign that the session is being recorded, at the head of the window
+    void recordingSign (std::vector<sf0::Stage::Tag>&);
     void textAt (const juce::String&, juce::Rectangle<float> r, const juce::Font&, juce::Colour);
 
     Player& player;

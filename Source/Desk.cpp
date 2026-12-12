@@ -129,7 +129,7 @@ Desk::Desk (Player& p) : player (p)
         stage->keepColours (strips);
     }
     refresh();
-    startTimerHz (30);
+    startTimerHz (60);
 }
 
 Desk::~Desk()
@@ -318,7 +318,7 @@ void Desk::buildParts (const Shown& s, bool have)
         {
             Parts::Knob k;
             k.cx = sp.cx; k.cy = sp.cy; k.big = true; k.scale = kKnob; k.light = kRingCol;
-            float v = have && sp.ctl >= 0 ? juce::jlimit (0.0f, 1.0f, s.value[sp.ctl]) : 0.0f;
+            float v = have && sp.ctl >= 0 ? pos[(size_t) sp.ctl] : 0.0f;
             int steps = 0;
             const bool stepped = sp.ctl >= 0 && Engine::paramIsStepped (sp.ctl, &steps);
             const int g = sp.ctl - kVoices * VP_COUNT;
@@ -336,7 +336,7 @@ void Desk::buildParts (const Shown& s, bool have)
         }
         else if (sp.kind == 'f')
         {
-            const float v = have && sp.ctl >= 0 ? juce::jlimit (0.0f, 1.0f, s.value[sp.ctl]) : 0.0f;
+            const float v = have && sp.ctl >= 0 ? pos[(size_t) sp.ctl] : 0.0f;
             const float capY = sp.y1 - v * (sp.y1 - sp.y0);
             Parts::Hollow slot;
             slot.cx = sp.cx; slot.cy = sp.cy; slot.round = false; slot.w = 13.0f; slot.h = (sp.y1 - sp.y0) + 28.0f;
@@ -414,24 +414,21 @@ void Desk::printStatic()
         if (sp.kind == 'f') r = { sp.cx - 66.0f, sp.y1 + 34.0f, 132.0f, 17.0f };
         else if (sp.kind == 'b') r = { sp.cx - 66.0f, sp.cy + 31.0f, 132.0f, 17.0f };
         else r = { sp.cx - 66.0f, sp.cy + kDisc + 3.0f, 132.0f, 17.0f };
-        textAt (sp.name, r, nameFont, kInk);
+        textAt (shortName (sp), r, nameFont, kInk);
     }
     printed = true;
 }
 
 // what each control is set to, under it, in the instrument's own words (the words the browser screen uses)
-void Desk::printValues (const Shown& s, bool have, bool everything)
+void Desk::printValues (const Shown& s, bool have, bool everything, const screen::Described& d)
 {
     if (! have) return;
-    screen::Described d;
-    screen::describe (s, d);
     for (const auto& sp : all)
     {
         const int id = sp.button >= 0 && sp.kind == 'b' ? shownButton (sp.button) : sp.ctl;
         if (id < 0 || id >= kShownControls) continue;
-        juce::String text (juce::CharPointer_UTF8 (d.t[id].c_str()));
-        // (the line under it too, unless that only says the fader has not been touched since the start)
-        if (! d.u[id].empty() && ! (d.f[id] & screen::F_UNSEEN)) text << (text.isEmpty() ? "" : "  ") << juce::String (juce::CharPointer_UTF8 (d.u[id].c_str()));
+        // (its value and nothing more: what else there is to say about it is in its box while a hand is on it)
+        const juce::String text (juce::CharPointer_UTF8 (d.t[id].c_str()));
         if (! everything && shownText[(size_t) id] == text) continue;
         shownText[(size_t) id] = text;
         juce::Rectangle<float> r;
@@ -445,7 +442,7 @@ void Desk::printValues (const Shown& s, bool have, bool everything)
     for (const auto& sp : all)
     {
         if (sp.kind != 'f') continue;
-        const float v = sp.ctl >= 0 ? juce::jlimit (0.0f, 1.0f, s.value[sp.ctl]) : 0.0f;
+        const float v = sp.ctl >= 0 ? pos[(size_t) sp.ctl] : 0.0f;
         const int slot = f++;
         if (! everything && std::abs (v - capWas[(size_t) slot]) < 0.0015f) continue;
         capWas[(size_t) slot] = v;
@@ -563,17 +560,154 @@ void Desk::printTape (int voice, const Shown& s, bool everything)
     stage->sheetChanged ((pane * stage->sheetScale()).getSmallestIntegerContainer().expanded (1).getIntersection (stage->sheet().getBounds()));
 }
 
+// A control's name as it is printed under it: without its voice's, which the column it stands in says already.
+juce::String Desk::shortName (const Spot& sp)
+{
+    if (sp.ctl >= 0 && sp.ctl < kVoices * VP_COUNT && sp.name.containsChar (' ')) return sp.name.fromFirstOccurrenceOf (" ", false, false);
+    return sp.name;
+}
+
+void Desk::ease (const Shown& s, bool have, const screen::Described& d)
+{
+    const double t = juce::Time::getMillisecondCounterHiRes() * 0.001;
+    const float dt = posSet ? (float) juce::jlimit (0.0, 0.25, t - posAt) : 1.0f;
+    posAt = t;
+    const float k = 1.0f - std::exp (-dt / 0.045f);      // (most of the way in a tenth of a second)
+    for (int id = 0; id < kNumParams; ++id)
+    {
+        const float want = ! have ? 0.0f : juce::jlimit (0.0f, 1.0f, d.v[id] >= 0.0f ? d.v[id] : s.value[id]);
+        float& p = pos[(size_t) id];
+        if (! posSet || std::abs (want - p) < 0.0008f) p = want;
+        else p += (want - p) * k;
+    }
+    posSet = have;
+}
+
+juce::Image Desk::valueBox (int ctl, const Spot& sp, const screen::Described& d)
+{
+    const juce::String label = shortName (sp);
+    juce::String where = sp.ctl < kVoices * VP_COUNT ? sp.name.upToFirstOccurrenceOf (" ", false, false) : juce::String();
+    if (! d.u[ctl].empty()) where << (where.isEmpty() ? "" : "  \xc2\xb7  ") << juce::String (juce::CharPointer_UTF8 (d.u[ctl].c_str()));
+    const juce::String value (juce::CharPointer_UTF8 (d.t[ctl].c_str()));
+    const float v = pos[(size_t) ctl];
+    const bool alert = (d.f[ctl] & screen::F_ALERT) != 0, locked = (d.f[ctl] & screen::F_LOCKED) != 0;
+    const juce::String key = label + "|" + value + "|" + where + "|" + juce::String (juce::roundToInt (v * 200.0f)) + (alert ? "a" : "") + (locked ? "l" : "");
+    auto& pic = pics[ctl];
+    if (pic.key == key && pic.image.isValid()) return pic.image;
+    // (light on dark whatever the look: it floats over the instrument. Its colour: red in record, green where the
+    // control has caught a place it holds to (the middle, home), else the knobs' own white)
+    const juce::Colour accent = alert ? kRed : locked ? kGreen : juce::Colour (kRingCol);
+    const juce::Font fLabel = fontOf (true, 15.0f), fWhere = fontOf (false, 12.5f), fValue = fontOf (true, 25.0f);
+    auto w = [] (const juce::Font& f, const juce::String& t) { return juce::GlyphArrangement::getStringWidth (f, t); };
+    const float s = stage->tagScale();
+    const float wide = std::max ({ 150.0f, w (fLabel, label) + w (fValue, value) + 44.0f, w (fWhere, where) + 24.0f }), tall = 58.0f;
+    juce::Image img (juce::Image::ARGB, juce::roundToInt (wide * s), juce::roundToInt (tall * s), true, juce::SoftwareImageType());
+    {
+        juce::Graphics g (img);
+        g.addTransform (juce::AffineTransform::scale (s));
+        const juce::Rectangle<float> b (0.5f, 0.5f, wide - 1.0f, tall - 1.0f);
+        g.setColour (juce::Colour (0xee0D0E0E)); g.fillRoundedRectangle (b, 4.0f);
+        g.setColour (juce::Colour (0x38D8D3C8)); g.drawRoundedRectangle (b, 4.0f, 1.0f);
+        g.setColour (accent); g.fillRoundedRectangle ({ 0.5f, 0.5f, wide - 1.0f, 2.5f }, 1.2f);
+        g.setColour (kInk); g.setFont (fLabel); g.drawText (label, juce::Rectangle<float> (11, 9, wide - 22, 16), juce::Justification::centredLeft, false);
+        g.setColour (kSoft); g.setFont (fWhere); g.drawText (where, juce::Rectangle<float> (11, 26, wide - 22, 13), juce::Justification::centredLeft, false);
+        g.setColour (accent); g.setFont (fValue); g.drawText (value, juce::Rectangle<float> (11, 7, wide - 22, 30), juce::Justification::centredRight, false);
+        const juce::Rectangle<float> track (11, tall - 12.0f, wide - 22, 3.0f);
+        g.setColour (juce::Colour (0x30D8D3C8)); g.fillRoundedRectangle (track, 1.5f);
+        g.setColour (accent); g.fillRoundedRectangle (track.withWidth (std::max (2.0f, track.getWidth() * v)), 1.5f);
+    }
+    pic.key = key; pic.image = img; pic.stamp = ++picStamp;
+    return img;
+}
+
+void Desk::valueBoxes (const Shown&, bool have, const screen::Described& d, std::vector<Stage::Tag>& out)
+{
+    boxesShown = 0;
+    if (! have) return;
+    const double now = player.now();
+    // the one in the hand on the screen stays up while it is held; one moved from the Grid, for a moment after
+    if (held != nullptr && ! eyeDrag && held->ctl >= 0 && (held->kind != 'e' || dragged)) player.moved (held->ctl);
+    struct Moved { const Spot* sp; double at; };
+    std::vector<Moved> moved;
+    for (const auto& sp : all)
+    {
+        if (sp.ctl < 0 || sp.ctl >= kNumParams || sp.kind == 'b') continue;
+        const double at = player.movedAt (sp.ctl);
+        if (at > 0.0 && now - at < 1.3) moved.push_back ({ &sp, at });
+    }
+    std::sort (moved.begin(), moved.end(), [] (const Moved& a, const Moved& b) { return a.at > b.at; });
+    if (moved.size() > 3) moved.resize (3);
+    boxesShown = (int) moved.size();
+    for (const auto& m : moved)
+    {
+        const Spot& sp = *m.sp;
+        Stage::Tag t;
+        t.id = 100 + sp.ctl;
+        t.image = valueBox (sp.ctl, sp, d);
+        t.stamp = pics[sp.ctl].stamp;
+        t.x = sp.cx;
+        // (a fader's box rides over its cap)
+        t.y = sp.kind == 'f' ? sp.y1 - pos[(size_t) sp.ctl] * (sp.y1 - sp.y0) : sp.cy;
+        t.height = stage->heightAt (t.x, t.y);
+        t.reach = sp.kind == 'f' ? kCapL * 0.6f : kDisc;
+        out.push_back (std::move (t));
+    }
+}
+
+// While the session is being recorded: a red sign at the head of the window, with how long it has been going, its
+// dot breathing. (The PULSE knob's light blinks red as well, on the screen and on the Grid.)
+void Desk::recordingSign (std::vector<Stage::Tag>& out)
+{
+    if (! player.recording() && pretendSecs < 0.0) return;
+    const double secs = pretendSecs >= 0.0 ? pretendSecs : player.recordedSeconds();
+    const int whole = (int) secs;
+    const juce::String time = juce::String (whole / 60) + ":" + juce::String (whole % 60).paddedLeft ('0', 2);
+    const int breath = (int) std::lround (3.5 + 3.5 * std::cos (juce::Time::getMillisecondCounterHiRes() * 0.001 * juce::MathConstants<double>::twoPi / 1.6));
+    const juce::String key = time + "|" + juce::String (breath);
+    auto& pic = pics[-5];
+    if (pic.key != key || ! pic.image.isValid())
+    {
+        const float s = stage->tagScale();
+        const juce::Font big = fontOf (true, 22.0f), small = fontOf (false, 13.0f);
+        const juce::String word = "RECORDING", hint = "R, or hold PULSE, to stop";
+        const float wide = 30.0f + 18.0f + juce::GlyphArrangement::getStringWidth (big, word + "  " + time) + 18.0f, tall = 56.0f;
+        juce::Image img (juce::Image::ARGB, juce::roundToInt (wide * s), juce::roundToInt (tall * s), true, juce::SoftwareImageType());
+        {
+            juce::Graphics g (img);
+            g.addTransform (juce::AffineTransform::scale (s));
+            const juce::Rectangle<float> b (1.0f, 1.0f, wide - 2.0f, tall - 2.0f);
+            g.setColour (juce::Colour (0xf2140707)); g.fillRoundedRectangle (b, 6.0f);
+            g.setColour (kRed); g.drawRoundedRectangle (b, 6.0f, 2.0f);
+            g.setColour (kRed.withAlpha (0.45f + 0.55f * (float) breath / 7.0f)); g.fillEllipse (16.0f, 11.0f, 18.0f, 18.0f);
+            g.setColour (kRed); g.setFont (big); g.drawText (word, juce::Rectangle<float> (44, 6, wide - 54, 28), juce::Justification::centredLeft, false);
+            g.setColour (kInk); g.drawText (time, juce::Rectangle<float> (44, 6, wide - 58, 28), juce::Justification::centredRight, false);
+            g.setColour (kSoft); g.setFont (small); g.drawText (hint, juce::Rectangle<float> (16, 34, wide - 32, 16), juce::Justification::centredLeft, false);
+        }
+        pic.key = key; pic.image = img; pic.stamp = ++picStamp;
+    }
+    Stage::Tag t;
+    t.id = 5; t.image = pic.image; t.stamp = pic.stamp; t.place = Stage::Tag::fixed;
+    t.px = { (float) getWidth() * 0.5f, 14.0f + 56.0f };
+    out.push_back (std::move (t));
+}
+
 void Desk::refresh()
 {
     Shown s;
     const bool have = player.feed.latest (s);
+    screen::Described d;
+    for (float& v : d.v) v = -1.0f;
+    if (have) screen::describe (s, d);
+    ease (s, have, d);
     buildParts (s, have);
     const bool first = ! printed;
     if (first) printStatic();
-    printValues (s, have, first);
+    printValues (s, have, first, d);
 
-    // the line at the foot of the window
     std::vector<Stage::Tag> tags;
+    valueBoxes (s, have, d, tags);
+    recordingSign (tags);
+    // the line at the foot of the window
     if (line.isNotEmpty() && juce::Time::getMillisecondCounter() - lineAt < 7000)
     {
         const float sc = stage->tagScale();

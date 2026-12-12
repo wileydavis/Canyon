@@ -118,7 +118,7 @@ public:
         if (withSound) feed.start (&engine); else feed.attach (&engine);
         // (the engine takes control from one writer at a time, and here three threads write: the Grid's, the window's
         // and the timer's. Each takes ctlLock first, as the command-line Canyon's writers take theirs.)
-        host.control = [this] (const ControlEvent& ev) { const std::lock_guard<std::mutex> g (ctlLock); engine.control (ev); };
+        host.control = [this] (const ControlEvent& ev) { moved (ev); const std::lock_guard<std::mutex> g (ctlLock); engine.control (ev); };
         // (the host speaks from the Grid's own threads, with its lock held: what it says is kept, and read out by the timer)
         host.say = [this] (const std::string& s) { const std::lock_guard<std::mutex> g (heardLock); heardFromHost.push_back (juce::String (juce::CharPointer_UTF8 (s.c_str()))); };
         started = true;
@@ -160,14 +160,23 @@ public:
     }
 
     // ---- the hand on the screen: the same events a module would send
+    // When a knob or fader was last moved, by a hand on the Grid or on the screen (seconds, now()'s clock; 0: never).
+    // The desk shows a box with its value over each of the last few moved.
+    // the session on tape: whether it is being recorded, and for how long (seconds)
+    double recordedSeconds() const { return recorder.seconds(); }
+
+    double movedAt (int paramId) const { return paramId >= 0 && paramId < kNumParams ? movedAt_[(size_t) paramId].load() : 0.0; }
+    void moved (int paramId) { if (paramId >= 0 && paramId < kNumParams) movedAt_[(size_t) paramId].store (now()); }
+
     void turn (int paramId, float detents)
     {
+        moved (paramId);
         const std::lock_guard<std::mutex> g (ctlLock);
         if (Engine::paramIsStepped (paramId)) { const int n = (int) std::lround (std::abs (detents)); for (int i = 0; i < n; ++i) engine.encoderTicks (paramId, detents > 0 ? 1.0f : -1.0f, now()); }
         else engine.encoderTicks (paramId, detents * 127.0f / 80.0f, now());
     }
     void push (int paramId, bool down)   { const std::lock_guard<std::mutex> g (ctlLock); engine.encoderPush (paramId, down, now()); }
-    void move (int paramId, float v01)   { const std::lock_guard<std::mutex> g (ctlLock); engine.setAbs (paramId, juce::jlimit (0.0f, 1.0f, v01), now()); }
+    void move (int paramId, float v01)   { moved (paramId); const std::lock_guard<std::mutex> g (ctlLock); engine.setAbs (paramId, juce::jlimit (0.0f, 1.0f, v01), now()); }
     void press (int button, bool down)   { const std::lock_guard<std::mutex> g (ctlLock); engine.button (button, down, now()); }
 
     // ---- sets
@@ -542,6 +551,8 @@ private:
     long long samples = 0;
     TimeMap timeMap;
     Recorder recorder;
+    std::array<std::atomic<double>, kNumParams> movedAt_ {};
+    void moved (const ControlEvent& ev) { if (ev.type == ControlEvent::Abs || ev.type == ControlEvent::EncTicks) moved ((int) ev.id); }
     std::atomic<bool> started { false }, gridStop { false };
     std::thread gridThread;
     std::vector<std::unique_ptr<juce::MidiInput>> midiIns;
