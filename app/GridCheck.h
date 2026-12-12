@@ -638,7 +638,7 @@ inline int gridCheck(int* count = nullptr, bool quiet = false) {
             N.helloAll(); N.run(0.6);
             Imagined twin = N.mod[5];                            // the same profile, instance and session; its own count
             twin.seq = (N.mod[5].seq - 40) & 16383;
-            for (int i = 0; i < 8; ++i) { N.toHost(twin.beat()); N.run(0.5); }
+            for (int i = 0; i < 16; ++i) { N.toHost(twin.beat()); N.run(0.5); }
             check(N.saidWith("right EN16: the same profile is on two modules") && !N.host.in(5), "two modules on one profile, each beating on its own count, were not found out");
             // (and when the second's count is only a little behind the first's: its numbers are ones the first has used)
             GridRig M;
@@ -646,7 +646,7 @@ inline int gridCheck(int* count = nullptr, bool quiet = false) {
             M.helloAll(); M.run(0.6);
             Imagined near = M.mod[3];
             near.seq = (M.mod[3].seq - 3) & 16383;
-            for (int i = 0; i < 8; ++i) { M.run(0.25); M.toHost(near.beat()); M.run(0.25); }
+            for (int i = 0; i < 16; ++i) { M.run(0.25); M.toHost(near.beat()); M.run(0.25); }
             check(M.saidWith("left EN16: the same profile is on two modules") && !M.host.in(3), "two modules on one profile whose counts are close were not found out");
         }
 

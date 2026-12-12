@@ -421,8 +421,10 @@ private:
                     const int behind = (L.pseq - f.seq) & 16383;
                     if ((behind > (int)L.last.size() || L.took(f.seq)) && f.seq != L.staleSeq) {
                         L.staleSeq = f.seq;
-                        if (now - L.staleAt > 6.0) { L.staleAt = now; L.stale = 0; }
-                        if (++L.stale >= 6) twice(r, nullptr, now);
+                        // (twelve in eight seconds: a second module gives sixteen, every heartbeat it has. One
+                        // module's own would have to arrive nine frames late three times in four to reach that.)
+                        if (now - L.staleAt > 8.0) { L.staleAt = now; L.stale = 0; }
+                        if (++L.stale >= 12) twice(r, nullptr, now);
                     }
                 }
                 return;

@@ -26,7 +26,7 @@
 namespace canyon {
 
 static const char* const kAppName = "EchoT8pe";
-static const char* const kAppTitle = "EchoT8pe 0.7";
+static const char* const kAppTitle = "EchoT8pe 0.7.1";
 
 #if JUCE_LINUX
 // (From SF-000, for the checks on Linux.) An X server with no window manager (Xvfb) has never heard the names of
@@ -279,6 +279,7 @@ public:
            #endif
             logFile.getParentDirectory().createDirectory();
             log = std::make_unique<juce::FileLogger> (logFile, juce::String (kAppTitle), 512 * 1024);       // (what is older than the last half megabyte goes)
+            juce::Logger::setCurrentLogger (log.get());     // (what JUCE itself has to say, its MIDI errors among it, lands here too)
         }
 
         // what was left as it was last time: the look, the eye, the outline's lines, the window, the sound card, the
@@ -769,6 +770,7 @@ public:
         player.stop();
         write ("stopped");
         kept = nullptr;
+        juce::Logger::setCurrentLogger (nullptr);
         log = nullptr;
     }
     void systemRequestedQuit() override { quit(); }

@@ -6,6 +6,18 @@ rhythm, one too fast to count is a note, many at once is a room. The six Grid
 modules are the whole instrument; a screen is there to learn it by, and to be
 put away.
 
+v0.7.1 (after fifteen minutes on the real Grid, 11 December, and an outside
+audit of v0.7): when the Grid goes to another page, or goes quiet altogether,
+the foot of the window now says so (it had only gone to the log, and the Grid
+looked frozen); starting and stopping a recording takes its turn with the
+other writers to the engine; what JUCE itself reports, its MIDI errors among
+it, lands in the log; a second module on one profile now takes twelve
+foreign heartbeats in eight seconds to be believed, not six in six. Still
+open from the audit, not yet done: a release that is overtaken by a later
+frame is dropped and can leave a press held; a failed MIDI output is not
+retried while the input stays; file workers can outlive a slow quit; a NaN in
+an imported file poisons the sound; old tapes are kept until exit.
+
 This is v0.7: **the app is EchoT8pe**, and what could be found of why v0.6
 kept losing the Grid on the Mac is taken out. (Found from here, by reading and
 by reproducing it: it has not yet been run on the Mac. "What is and is not

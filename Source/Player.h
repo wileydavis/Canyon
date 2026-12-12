@@ -142,7 +142,7 @@ public:
         // (sounds still being laid on, or tapes still being written out as a set: they are let finish first, while
         // the engine is still running to take them)
         for (int i = 0; i < 800 && busy.load() > 0; ++i) juce::Thread::sleep (10);
-        if (recorder.recording()) { recorder.stop(); engine.sessionRecording (false); }
+        if (recorder.recording()) { recorder.stop(); const std::lock_guard<std::mutex> g (ctlLock); engine.sessionRecording (false); }
         if (gridThread.joinable())
         {
             host.end();
@@ -243,7 +243,7 @@ public:
         if (recorder.recording())
         {
             const double secs = recorder.stop();
-            engine.sessionRecording (false);
+            { const std::lock_guard<std::mutex> g (ctlLock); engine.sessionRecording (false); }
             answer ("recording stopped: " + juce::String (secs, 1) + " s in " + sessionsDir().getFullPathName());
         }
         else
@@ -251,7 +251,7 @@ public:
             sessionsDir().createDirectory();
             std::string why;
             if (recorder.start (sessionsDir().getFullPathName().toStdString(), "echot8pe " + Recorder::stamp(), (int) std::lround (fs), &why))
-            { engine.sessionRecording (true); answer ("recording the session to " + sessionsDir().getFullPathName()); }
+            { { const std::lock_guard<std::mutex> g (ctlLock); engine.sessionRecording (true); } answer ("recording the session to " + sessionsDir().getFullPathName()); }
             else said ("cannot record: " + juce::String (juce::CharPointer_UTF8 (why.c_str())));
         }
     }
@@ -436,7 +436,7 @@ private:
         const long broken = w.broken - wireWas.broken, late = w.late - wireWas.late, over = w.otherSession - wireWas.otherSession;
         wireWas = w;
         if (broken + late + over > 0) trafficSaid += "   wire: " + juce::String (broken) + " broken, " + juce::String (late) + " late or twice, " + juce::String (over) + " of a session that is over";
-        const bool restless = o[1] + o[2] + o[5] + i[1] > 0, heavy = (double) (oAll + iAll) / span > 120.0, rough = broken + late + over > 0;
+        const bool restless = o[1] + o[2] + o[5] + i[1] > 0, heavy = (double) (oAll + iAll) / span > 120.0, rough = broken > 0 || late + over > 5;       // (a frame or two late in ten seconds is an ordinary wire)
         if (restless || heavy || rough || t - lastBase > 60.0)
         {
             lastBase = t;
@@ -508,7 +508,9 @@ public:
             {
                 // (the ones that say a profile is wrong, missing, doubled or on the wrong module: those need a hand)
                 const bool toDo = l.containsIgnoreCase ("load the profiles") || l.containsIgnoreCase ("load grid/profiles") || l.contains ("same profile")
-                               || l.contains ("wrong profile") || l.startsWith ("check:");
+                               || l.contains ("wrong profile") || l.startsWith ("check:")
+                               // (and the Grid gone to another page, or gone altogether: nothing on it answers until it is back)
+                               || l.contains ("SF-000 page") || l.contains ("the Grid has gone quiet");
                 if (toDo) said ("Grid: " + l.replace ("this Canyon", "this EchoT8pe")); else logged (l.startsWith ("hands:") || l.startsWith ("  ") ? l : "hands: " + l);
             }
         }
