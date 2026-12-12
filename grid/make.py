@@ -25,7 +25,7 @@ sys.path.insert(0, HERE)
 import cywire as W  # noqa: E402
 
 PROTOCOL = 1
-PROFILE_REVISION = 2
+PROFILE_REVISION = 3
 STAMP = "2026-12-10T00:00:00Z"
 EDITOR = {"major": "1", "minor": "6", "patch": "9"}
 NS = uuid.UUID("c4a7e0d2-93b5-4f1e-8a66-2d5b7c9e1f30")      # Canyon's own: never an id SF-000's profiles have

@@ -6,6 +6,19 @@ rhythm, one too fast to count is a note, many at once is a room. The six Grid
 modules are the whole instrument; a screen is there to learn it by, and to be
 put away.
 
+v0.9 (12 December): **closer to the hand. Load the six profiles again**
+(`grid/profiles`, revision 3: until then each module is refused with a line
+saying so). The modules now send a knob, pot or non-TAPE fader at most every
+20 ms instead of 40, so in a fast move the sound hears the hand at most 20 ms
+late instead of 40 (the first touch after a rest goes at once, as before).
+The engine follows the first step of a move at once: it used to glide into
+it over up to 150 ms, taking the time since the hand's last move for its
+pace. Knobs settle in 8 ms instead of 15. The TAPE head jumps to the fader
+on the first step after a rest and glides at most 25 ms between steps (it
+was up to 150 ms; that was the white bar lagging). On the screen a TAPE
+fader is drawn exactly where the hand has it, and the rest are eased over
+under two frames.
+
 v0.8 (12 December): **the desk reads quieter and moves smoother.** Each knob
 and fader is labelled with its own name only (WHEN, RETURN, TAPE: the column
 says whose) and its value only. Turn a knob or move a fader, on the screen or
@@ -42,7 +55,7 @@ checked" says exactly what stands on what.)
   and it wears a name plate on the front of its case, at the left (SF-000's
   own badge, on the front because this case has no room on top). The
   instrument inside is still the one this repository calls Canyon: the
-  engine, the Grid profiles (unchanged, revision 2: **nothing to reload**),
+  engine, the Grid profiles (revision 2 then; revision 3 since v0.9),
   the command-line player and the session folder keep that name.
   `build_app.sh` takes away the app it built under the old name.
 - **The Grid stalling, coming back with blue lights, and "hands: ..." at the

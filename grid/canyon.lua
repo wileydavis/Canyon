@@ -1,4 +1,4 @@
--- Canyon's Grid helper, protocol 1, profile revision 2. One file for all six modules; the System Setup of each
+-- Canyon's Grid helper, protocol 1, profile revision 3. One file for all six modules; the System Setup of each
 -- profile says which module it is, its instance and its hash. Forked from SF-000's helper (controllers/grid/lua/
 -- sf000.lua, its revision 5) with the handshake, the pacing and the reception left exactly as they run on the rig.
 -- Canyon's own: the SysEx identity (7D 43 59, so neither instrument hears the other's page), the eight TAPE faders,
@@ -34,9 +34,11 @@ local CLOCK, STEPS, GRID, LOOK = 70, 71, 72, 73
 local LAYER = 1
 local SILENT = 8         -- ticks (of 500 ms) with nothing from Canyon: it has gone
 local PULSE = 100        -- LED ticks a pulse runs before the next tick renews it
-local GAP = 40           -- ms: a pot, an encoder or a fader that is not a TAPE sends at most one INPUT a GAP; what comes
+local GAP = 20           -- ms: a pot, an encoder or a fader that is not a TAPE sends at most one INPUT a GAP; what comes
                          -- meanwhile goes at its end (its newest place; an encoder's turns summed). A frame for every step
                          -- filled the module's output and the USB link on the rig, and the heartbeats were lost with the rest.
+                         -- (40 until revision 3: the hand was heard up to 40 ms late in a fast move. 20 is at most fifty
+                         -- frames a second for a control, where a frame a step was several hundred.)
 -- The eight TAPE faders (left and right EF44) are the exception: a take is drawn from the moment the fader crossed each
 -- step, and a frame a GAP smears those moments by up to 40 ms. Each step goes at once as a plain controller, three
 -- bytes, as the factory profile sends it: channel 11 (10 counting from 0), numbers 102 to 109, GROUND to HAZE.

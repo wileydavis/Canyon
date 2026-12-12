@@ -307,7 +307,7 @@ class Grid(unittest.TestCase):
             self.rig.run(1, slice_ms=1)
         self.rig.run(200)
         ins = self.inputs_from(mod, t0)
-        self.assertLessEqual(len(ins), len(steps) // 40 + 3)
+        self.assertLessEqual(len(ins), len(steps) // 20 + 3)      # (one frame a GAP of 20 ms, and the last)
         self.assertEqual(ins[-1], (mod, 60 + e - 4, steps[-1]))
         self.assertAlmostEqual(self.param("WEIGHT"), steps[-1] / 127.0, places=4)
 

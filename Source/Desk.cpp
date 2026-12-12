@@ -572,12 +572,13 @@ void Desk::ease (const Shown& s, bool have, const screen::Described& d)
     const double t = juce::Time::getMillisecondCounterHiRes() * 0.001;
     const float dt = posSet ? (float) juce::jlimit (0.0, 0.25, t - posAt) : 1.0f;
     posAt = t;
-    const float k = 1.0f - std::exp (-dt / 0.045f);      // (most of the way in a tenth of a second)
+    const float k = 1.0f - std::exp (-dt / 0.018f);      // (the eye's share of smoothing: under two frames)
     for (int id = 0; id < kNumParams; ++id)
     {
         const float want = ! have ? 0.0f : juce::jlimit (0.0f, 1.0f, d.v[id] >= 0.0f ? d.v[id] : s.value[id]);
         float& p = pos[(size_t) id];
-        if (! posSet || std::abs (want - p) < 0.0008f) p = want;
+        // (a TAPE fader is drawn where the hand has it, as the head is: no easing at all)
+        if (! posSet || std::abs (want - p) < 0.0008f || (id < kVoices * VP_COUNT && id % VP_COUNT == VP_TAPE)) p = want;
         else p += (want - p) * k;
     }
     posSet = have;

@@ -214,7 +214,7 @@ void Engine::prepare(double sampleRate, const std::string& dataDir) {
     setDefaults();
     for (int id = 0; id < kNumParams; ++id) {
         // knobs move in clicks and are followed closely; hands are followed at the pace they move
-        double tau = paramIsEncoder(id) ? 0.015 : 0.15;
+        double tau = paramIsEncoder(id) ? 0.008 : 0.15;
         slew_[id] = 1.0f - (float)std::exp(-32.0 / (tau * fs_));
         glideOff_[id] = 0.0f;
         seen_[id] = false;
@@ -558,8 +558,13 @@ void Engine::applyAbs(int id, float v, double time) {
     } else if (time > lastAbsTime_[id]) {
         // Follow at the pace of the hand: a slam is followed at once, a slow
         // push glides between the steps of the fader so a long build never zippers.
+        // (The time since the last message is the pace only while the hand is
+        // moving: the first message after a rest says nothing of it, and is
+        // followed as closely as a fast hand. Until 0.8 that first step of a
+        // move was followed over 150 ms, the length of a rest.)
         double steps = std::max(1.0, (double)std::fabs(v - value_[id]) * 127.0);
-        double tau = clampd(1.5 * (time - lastAbsTime_[id]) / steps, 0.02, 0.15);
+        double gap = std::min(time - lastAbsTime_[id], 0.045);
+        double tau = clampd(1.5 * gap / steps, 0.004, 0.06);
         slew_[id] = 1.0f - (float)std::exp(-32.0 / (tau * fs_));
     }
     lastAbsTime_[id] = time;
@@ -738,7 +743,9 @@ void Engine::faderMoved(int v, float raw, double time) {
     V.fFrom = glide(V);
     V.fTo = pos;
     V.fStart = (double)clock_;
-    V.fDur = clampd(gap, 0.004, 0.15) * fs_;
+    // (a glide as long as the gap while the hand moves; after a rest, the
+    // first step is taken at once: the head is where the fader is)
+    V.fDur = (gap > 0.025 ? 0.002 : clampd(gap, 0.002, 0.025)) * fs_;
 }
 
 // The fader of the armed strip. Along the take's direction the tape rolls and
