@@ -17,9 +17,10 @@ RING still sets how long it rings. On the Grid RING is red on the voice's own
 body, amber on another, and dark on tape; on the screen RING's value names
 the body. Changing over fades the old body out and the new one in, in a few
 milliseconds. Each body is levelled on each voice against the voice's own
-(`tools/bodies.sh` measures it). The session keeps each voice's body, so do
-the places KEEP keeps and the trail, and a saved set (`bodies.txt` beside the
-sounds). Scores can say `4 body HAZE string`. No profiles to load.
+(`tools/bodies.sh` measures it). The session keeps each voice's body, and so
+does a saved set (`bodies.txt` beside the sounds). (The engine's old KEEP and
+TRAIL code, switched off since FALL, RISE and SCALE took their places, would
+carry bodies too if it were ever switched back on.) Scores can say `4 body HAZE string`. No profiles to load.
 Three renders of HAZE, KNOCK and BED going through the six were sent in the chat (`deliver/bodies`, not kept in the repository).
 
 v0.10 (12 December): **echoes you can hear.** Two things kept them faint.
