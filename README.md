@@ -20,7 +20,7 @@ milliseconds. Each body is levelled on each voice against the voice's own
 (`tools/bodies.sh` measures it). The session keeps each voice's body, so do
 the places KEEP keeps and the trail, and a saved set (`bodies.txt` beside the
 sounds). Scores can say `4 body HAZE string`. No profiles to load.
-`deliver/bodies` has HAZE, KNOCK and BED each going through the six.
+Three renders of HAZE, KNOCK and BED going through the six were sent in the chat (`deliver/bodies`, not kept in the repository).
 
 v0.10 (12 December): **echoes you can hear.** Two things kept them faint.
 An echo longer than the gap between a voice's strikes (a bar of echo on a
