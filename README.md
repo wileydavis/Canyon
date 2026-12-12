@@ -6,6 +6,17 @@ rhythm, one too fast to count is a note, many at once is a room. The six Grid
 modules are the whole instrument; a screen is there to learn it by, and to be
 put away.
 
+v0.10 (12 December): **echoes you can hear.** Two things kept them faint.
+An echo longer than the gap between a voice's strikes (a bar of echo on a
+voice struck every beat: a polyrhythm) lost RETURN's whole reach on every
+trip: KNOCK with a 6/16 echo struck every quarter came back 32 dB down, so
+not at all. Such a loop now loses it over three trips at least (7 dB a trip
+at RETURN 60). And a strike went onto the loop the quieter the higher RETURN
+was (at 80 the first echo was 29 dB under the strike; at 60, 13): now it
+goes on whole until the loop begins to hold, and a holding loop still levels
+itself. Long loops darken to 2.6 kHz, not 1.5. `canyon-render --loops`
+prints each voice's loop, gap and return a trip.
+
 v0.9 (12 December): **closer to the hand. Load the six profiles again**
 (`grid/profiles`, revision 3: until then each module is refused with a line
 saying so). The modules now send a knob, pot or non-TAPE fader at most every

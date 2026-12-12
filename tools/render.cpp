@@ -16,7 +16,7 @@ static void loadStarter(Engine& e, double fs) {
 
 int main(int argc, char** argv) {
     double fs = 48000.0;
-    bool quiet = false, sixteen = false;
+    bool quiet = false, sixteen = false, loops = false;
     float trim = 0.0f;
     std::string scriptPath, outPath, reelOut, stemTape, solo;
     for (int i = 1; i < argc; ++i) {
@@ -28,6 +28,7 @@ int main(int argc, char** argv) {
         else if (a == "--dump-tapes" && i + 1 < argc) stemTape = argv[++i];
         else if (a == "--solo" && i + 1 < argc) solo = argv[++i];
         else if (a == "--trim" && i + 1 < argc) trim = (float)std::atof(argv[++i]);
+        else if (a == "--loops") loops = true;
         else if (scriptPath.empty()) scriptPath = a;
         else if (outPath.empty()) outPath = a;
     }
@@ -91,6 +92,14 @@ int main(int argc, char** argv) {
             for (auto& c : name) c = (char)std::tolower((unsigned char)c);
             writeWavFloat(stemTape + "/" + name + ".wav", t->sig.data(), (size_t)t->n, 1, (int)fs);
         }
+    }
+    if (loops) {
+        // each voice's echo loop as it stands at the end: its length and the gap between its strikes, in
+        // sixteenths, and what comes back each trip (and as dB a trip)
+        Shown sh; bool got = false;
+        while (eng.popShown(sh)) got = true;
+        if (got) for (int v = 0; v < kVoices; ++v)
+            std::printf("%-7s loop %5.2f  gap %5.2f  return %.3f  (%.1f dB a trip)\n", voiceDef(v).name, (double)sh.loop16[v], (double)sh.gap[v], (double)sh.ret[v], 20.0 * std::log10(std::max(1e-6, (double)sh.ret[v])));
     }
     std::printf("wrote %s (%.1f s); glue and limiter together %.1f dB on average, %.1f at most; limiter alone %.1f on average, %.1f at most\n", outPath.c_str(), sc.length, grSum / (double)std::max<long long>(grN, 1), grMin, limSum / (double)std::max<long long>(grN, 1), limMin);
     return 0;

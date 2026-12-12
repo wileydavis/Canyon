@@ -1243,15 +1243,23 @@ void Engine::updateControlRate() {
         if (ret < 0.6f) { const float q = 0.6f / std::max(ret, 0.03f); A = 20.0f * q * q / memReach; }
         else if (ret < 0.8f) A = 20.0f * (0.8f - ret) / 0.2f / memReach;
         else A = -6.0f * (ret - 0.8f) / 0.2f;
-        float g = std::pow(10.0f, -A / 20.0f * loopTicks / std::max(V.gap, 0.25f));
+        // (A loop longer than the gap is lost over three trips at least, not one gap. Until 0.10 a loop of a
+        // bar under a voice struck every beat lost four times A on each trip, 80 dB at RETURN 60: echoes longer
+        // than the gap between strikes, the ones that make a polyrhythm, were not heard at all.)
+        float g = std::pow(10.0f, -A / 20.0f * loopTicks / std::max({V.gap, 0.25f, 3.0f * loopTicks}));
         if (g < 1.0f) g = std::min(1.0f, g * (1.0f + 0.15f * lean));
         g = lerpf(g, std::max(g, 1.0f), memHold);
         g = std::min(g, 1.2f);
         if (v == GROUND || v == DEEP) g = std::min(g, 0.9f + 0.3f * std::max(0.0f, weight - 0.5f));   // the lows hold only if WEIGHT asks
         if (g > 0.95f) g *= budget > 0.999f ? 1.0f : lerpf(1.0f, budget, clampf((g - 0.95f) / 0.05f, 0.0f, 1.0f));
         V.g = g;
-        const float inScale = std::sqrt(std::max(0.0f, 1.0f - std::min(g, 1.0f) * std::min(g, 1.0f)));
-        const float lpHz = clampf(6000.0f * std::pow((float)(loopSec / 0.125), -0.4f), 1500.0f, 8000.0f);
+        // How much of a new strike gets onto the loop. (Until 0.10 it was sqrt(1 - g^2), which keeps a loop's
+        // level the same whatever RETURN is: turning RETURN up to hear more echoes made each one quieter, -29 dB
+        // under the strike at RETURN 80 against -13 at 60. Now the strike goes on whole until the loop starts to
+        // hold, and at most half a strike is taken off as it does; the loop's own level hold, kHold, keeps a
+        // holding loop from piling up.)
+        const float inScale = 1.0f - 0.5f * smoothstep(0.75f, 1.0f, std::min(g, 1.0f));
+        const float lpHz = clampf(6000.0f * std::pow((float)(loopSec / 0.125), -0.4f), 2600.0f, 8000.0f);   // (long loops darken, to 2.6 kHz: was 1.5, too dull to hear)
         V.echo.set(V.delaySamples, g, lpHz, 1.0f + 3.0f * heat * heat, inScale);
         V.head2 = 0.5f * smoothstep(0.35f, 0.8f, spaceP);     // SPACE: more play heads, unevenly placed
         V.head3 = 0.35f * smoothstep(0.5f, 1.0f, spaceP);
