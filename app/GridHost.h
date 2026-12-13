@@ -620,10 +620,7 @@ private:
         Lease& L = lease_[(size_t)r];
         Ctl& c = L.ctl[(size_t)e];
         if (what == 3) {
-            if (isTape(absId_[(size_t)r][(size_t)e]) && !framesSaid_[(size_t)r]) {
-                framesSaid_[(size_t)r] = true;
-                tell(std::string(kRoleTable[r].name) + ": its TAPE faders are arriving in 40 ms frames, not step by step (this module's firmware would not send plain MIDI). They play; a take made this way wobbles more than the hand did.");
-            }
+            // (since revision 4 the TAPE faders come in numbered frames too, every 6 ms at most)
             move(r, e, v, now);
             return;
         }
@@ -694,13 +691,12 @@ private:
     void announce() {
         std::string names;
         int page = -1, in = 0, waiting = 0;
-        bool pages = true, frames = false;
+        bool pages = true;
         for (size_t i = 0; i < joined_.size(); ++i) {
             const int r = joined_[i];
             const Lease& L = lease_[(size_t)r];
             names += (i ? ", " : "") + std::string(kRoleTable[r].name);
             if (page < 0) page = L.page; else if (page != L.page) pages = false;
-            if ((r == 0 || r == 2) && L.held && !L.tapePlain) frames = true;
             for (int e = 0; e < elements(r); ++e) if (L.held && L.ctl[(size_t)e].phys >= 0 && !L.ctl[(size_t)e].caught) ++waiting;
         }
         for (const auto& L : lease_) in += (L.held && L.ready) ? 1 : 0;
@@ -716,7 +712,6 @@ private:
             std::snprintf(n, sizeof n, "%d", waiting);
             tell(std::string("       ") + n + (waiting == 1 ? " fader or pot stands" : " faders and pots stand") + " somewhere else than when Canyon last heard: each waits, its light ramping the way to go, until it is brought back.");
         }
-        if (frames) tell("       (a TAPE module reports it cannot send plain MIDI: its faders will come in 40 ms frames, and takes will be rougher)");
         joined_.clear();
     }
 

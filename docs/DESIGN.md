@@ -206,13 +206,15 @@ each module that says who it is, where it stands, and how far it was turned.
   for a while) waits to be brought back, and its light says which way.
   Without this, stepping back to Canyon's page would re-cue eight tapes to
   wherever a mix left the faders.
-- **The TAPE faders are not paced.** Everything else sends at most one frame
-  every 40 ms, which is SF-000's hard-won rule. A take is drawn from the
-  moment the fader crossed each step, and 40 ms of smear on those moments put
-  3 to 8 percent of wobble on the tape's speed in simulation (`printTape`'s
-  own path estimate, an uneven hand), against under 2 from a message a step.
-  So those eight send each step as a plain controller, three bytes, which is
-  what the factory profile has always done on this rig.
+- **The TAPE faders are paced finely, in numbered frames.** Everything else
+  sends at most one frame every 20 ms. A take is drawn from the moment the
+  fader crossed each step, and 40 ms of smear on those moments put 3 to 8
+  percent of wobble on the tape's speed in simulation. Until revision 4 the
+  TAPE faders sent every step as a plain controller; those carry no number,
+  so a late or doubled one was taken for where the hand was, and the head
+  jumped back and forth with the hand. Since revision 4 they send numbered
+  frames like everything else, at most one every 6 ms (and always the last),
+  so the host drops what comes late and a take is smeared by 6 ms at most.
 - **Lights say what the desk cannot.** A light is a setting's brightness
   unless something is hidden: a voice with no place in the bar is dark, a
   muted one is drained of colour, a strip in record is red, a waiting fader
@@ -529,16 +531,13 @@ counts what went each way by kind and what the wire did to it.
 **What is not known.** That doubled or late frames are what happened on the
 Mac is inferred from the symptoms and from reproducing them here; nothing was
 measured there. If the stalls remain, the log's port list and counts are the
-next evidence. The TAPE faders still send every step as a plain controller,
-which is the pattern that overran this same Grid under SF-000's revision 2
-(a pot that sent a frame for every step); the command-line Canyon has played
-with them so, but if the count of them in the log is what coincides with the
-trouble, they will have to be paced, in a new revision of the profiles.
+next evidence. Since revision 4 the TAPE faders are numbered frames paced at
+6 ms; if a fast TAPE sweep is what coincides with blue flashes in the log,
+TAPE_GAP in `grid/canyon.lua` is the number to raise.
 
 ## Open questions for hardware
 
-Whether a helper file may send plain MIDI (the TAPE faders depend on it, and
-fall back to frames if not). How exact a module's timer is and how long a
+How exact a module's timer is and how long a
 frame takes to reach it (the pass, `--light-offset`). Whether red, amber,
 green and blue read apart on the modules' LEDs at these brightnesses
 (`--look`). How the

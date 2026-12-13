@@ -184,7 +184,7 @@ class Grid(unittest.TestCase):
             self.assertEqual(W.unsevens(p[6:10]), make.role_hash(role))
             self.assertEqual(p[10], W.MODULES[role["module"]])
             self.assertEqual(p[11], 3)
-            self.assertEqual(p[12] & W.HELLO_TAPE_PLAIN, W.HELLO_TAPE_PLAIN if mod in (LEFT_EF44, RIGHT_EF44) else 0)
+            self.assertEqual(p[12] & W.HELLO_TAPE_PLAIN, 0)        # (revision 4: no module sends plain controllers)
             self.assertEqual((p[13] - 64, p[14] - 64), (role["place"][1], -role["place"][0]))
         for name, v in self.places.items():
             self.assertAlmostEqual(self.param(name), v / 127.0, places=4, msg=name)
@@ -286,14 +286,10 @@ class Grid(unittest.TestCase):
             self.rig.do(lambda: m.absolute(e, v))
             self.rig.run(100)
             self.assertAlmostEqual(self.param(name), v / 127.0, places=4, msg=name)
-            if name.endswith(" TAPE"):
-                voice = VOICES.index(name.split()[0])
-                self.assertEqual(self.rig.plain_out[n0:], [(t0, mod, W.TAPE_CHANNEL, 176, W.TAPE_CC + voice, v)], name)
-                self.assertEqual(self.inputs_from(mod, t0), [], name)
-            else:
-                self.assertEqual(self.rig.plain_out[n0:], [], name)
-                cc = 20 + e if m.kinds[e] == "p" else 60 + e - 4
-                self.assertEqual(self.inputs_from(mod, t0), [(mod, cc, v)], name)
+            # (revision 4: the TAPE faders too, as numbered frames)
+            self.assertEqual(self.rig.plain_out[n0:], [], name)
+            cc = 20 + e if m.kinds[e] == "p" else 60 + e - 4
+            self.assertEqual(self.inputs_from(mod, t0), [(mod, cc, v)], name)
 
     def test_a_swept_fader_is_paced_and_ends_where_it_stopped(self):
         self.up()
@@ -310,6 +306,23 @@ class Grid(unittest.TestCase):
         self.assertLessEqual(len(ins), len(steps) // 20 + 3)      # (one frame a GAP of 20 ms, and the last)
         self.assertEqual(ins[-1], (mod, 60 + e - 4, steps[-1]))
         self.assertAlmostEqual(self.param("WEIGHT"), steps[-1] / 127.0, places=4)
+
+    def test_a_tape_slam_is_paced_at_tape_gap_and_ends_where_it_stopped(self):
+        self.up()
+        mod, e = [k for k, v in ABS.items() if v == "GROUND TAPE"][0]
+        m = self.rig.mods[mod]
+        t0 = self.rig.now
+        a = self.places["GROUND TAPE"]
+        steps = list(range(a + 1, 128)) if a < 64 else list(range(a - 1, -1, -1))
+        for v in steps:                                  # one step a millisecond: a slam
+            self.rig.do(lambda: m.absolute(e, v))
+            self.rig.run(1, slice_ms=1)
+        self.rig.run(100)
+        ins = self.inputs_from(mod, t0)
+        self.assertLessEqual(len(ins), len(steps) // 6 + 3)       # (one frame a TAPE_GAP of 6 ms, and the last)
+        self.assertGreaterEqual(len(ins), len(steps) // 8)
+        self.assertEqual(ins[-1], (mod, 60 + e - 4, steps[-1]))
+        self.assertAlmostEqual(self.param("GROUND TAPE"), steps[-1] / 127.0, places=4)
 
     def test_presses(self):
         self.up()
@@ -408,11 +421,10 @@ class Grid(unittest.TestCase):
                 self.assertEqual(self.rig.get("rolling"), 1)
                 d = self.led(mod, e)
                 self.assertEqual((d["r"], d["g"], d["b"], d["rate"], d["phase"]), RED + (0, 255), "a rolling strip is not steady red")
-        # every step went out the moment it happened, as a plain controller, and nothing else did
-        sent = self.rig.plain_out[n0:]
-        self.assertEqual([(ch, cmd, cc, v) for _, _, ch, cmd, cc, v in sent], [(10, 176, 108, v) for v in range(1, 128)])
-        self.assertEqual([t for t, *_ in sent], [t0 + 12 * i for i in range(127)])
-        self.assertEqual(self.inputs_from(mod, t0), [])
+        # (revision 4) every step went out as a numbered frame the moment it happened (they are 12 ms apart here,
+        # more than TAPE_GAP), and no plain controller did
+        self.assertEqual(self.rig.plain_out[n0:], [])
+        self.assertEqual(self.inputs_from(mod, t0), [(mod, 60 + e - 4, v) for v in range(1, 128)])
         self.rig.run(900)
         self.assertEqual(self.rig.get("armed"), -1)
         self.assertNotEqual(self.rig.get("tape 6"), old, "nothing was printed")
@@ -812,20 +824,20 @@ class GridHumanNames(Grid):
 
 
 class GridWithoutPlainMidi(unittest.TestCase):
-    def test_tape_faders_fall_back_to_frames(self):
+    def test_tape_faders_come_in_frames(self):
         rig = gridsim.Rig(no_plain=True)
         self.addCleanup(rig.close)
         rig.begin()
         rig.power()
         rig.run(700)
         self.assertEqual(rig.get("in"), 6)
-        self.assertTrue([s for s in rig.said() if "cannot send plain MIDI" in s])
         m = rig.mods[LEFT_EF44]
         rig.do(lambda: m.absolute(4, 90))
         rig.run(100)
         self.assertAlmostEqual(rig.get("param GROUND TAPE"), 90 / 127.0, places=4)
         self.assertEqual(rig.plain_out, [])
-        self.assertTrue([s for s in rig.said() if "arriving in 40 ms frames" in s])
+        self.assertFalse([s for s in rig.said() if "plain MIDI" in s or "40 ms frames" in s])
+
 
 
 if __name__ == "__main__":

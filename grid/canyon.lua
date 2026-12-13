@@ -1,4 +1,4 @@
--- Canyon's Grid helper, protocol 1, profile revision 3. One file for all six modules; the System Setup of each
+-- Canyon's Grid helper, protocol 1, profile revision 4. One file for all six modules; the System Setup of each
 -- profile says which module it is, its instance and its hash. Forked from SF-000's helper (controllers/grid/lua/
 -- sf000.lua, its revision 5) with the handshake, the pacing and the reception left exactly as they run on the rig.
 -- Canyon's own: the SysEx identity (7D 43 59, so neither instrument hears the other's page), the eight TAPE faders,
@@ -43,6 +43,11 @@ local GAP = 20           -- ms: a pot, an encoder or a fader that is not a TAPE 
 -- step, and a frame a GAP smears those moments by up to 40 ms. Each step goes at once as a plain controller, three
 -- bytes, as the factory profile sends it: channel 11 (10 counting from 0), numbers 102 to 109, GROUND to HAZE.
 local TAPE_CH, TAPE_CC = 10, 102
+-- (Revision 4: the TAPE faders send numbered INPUT frames like every other control, at most one every TAPE_GAP ms. A
+-- plain controller carries no number, so one that came late, or twice, by another way round the modules was taken
+-- for where the fader is: the fader jumped back and the head with it. A frame that comes late is now left out.
+-- TAPE_GAP is short enough that a take keeps the hand's timing; the engine glides between frames.)
+local TAPE_GAP = 6
 -- The lights: red is how things stand, amber is what is chosen or will strike, green is a strike landing now, and
 -- blue is something waiting on the hand (a fader to bring back, a muted voice, a BACK that can be undone).
 local RED, AMBER, GREEN = {255, 0, 0}, {255, 96, 0}, {0, 255, 0}
@@ -101,7 +106,7 @@ local function hello()
   for i = 1, 4 do p[6 + i] = h[i] end
   p[11] = S.mod
   p[12] = page_current()
-  p[13] = (module_rotation() & 3) | (S.tape and 4 or 0)   -- (4: its TAPE faders speak plain controllers)
+  p[13] = module_rotation() & 3                  -- (4 until revision 4: its TAPE faders spoke plain controllers)
   p[14] = clamp7(module_position_x() + 64)
   p[15] = clamp7(module_position_y() + 64)
   send(HELLO, p)
@@ -225,7 +230,7 @@ function M.init(self, role, mod, inst, rev, hash)
        down = {}, led = {}, anim = {}, rejected = 0, gap = {}, pend = {}, lv = {}, was = {}, fon = {}, fl = {},
        dpar = 0, ms = 0, ck = {run = false, k = 0, par = 0, per = 8000, sw = 0, acc = 0}}
   -- the TAPE faders: the left EF44's are GROUND to DUST, the right's DEEP to HAZE (if this firmware can send plain MIDI)
-  if midi_send then S.tape = (role == 0 and TAPE_CC) or (role == 2 and TAPE_CC + 4) or nil end
+  S.tape = (role == 0 and TAPE_CC) or (role == 2 and TAPE_CC + 4) or nil
   -- Firmware counts the System element too. KINDS counts only physical controls;
   -- the System element's timer index is therefore S.n on both hardware and a stand-in.
   -- SysEx defaults off in firmware: handle host messages and forward USB to the Grid network.
@@ -384,6 +389,11 @@ local function input(cc, v)
 end
 
 -- one INPUT a GAP for each turning or moving control; its element's own timer sends what came meanwhile
+local function gapOf(e)
+  if S.tape and e >= 4 and e < 8 then return TAPE_GAP end
+  return GAP
+end
+
 local function soon(e, cc, v, sum)
   if not S.ready then return end                  -- (before READY nothing is sent, nor kept to send later)
   if S.gap[e] then
@@ -391,7 +401,7 @@ local function soon(e, cc, v, sum)
   else
     input(cc, v)
     S.gap[e] = true
-    timer_start(e, GAP)
+    timer_start(e, gapOf(e))
   end
 end
 
@@ -406,7 +416,7 @@ end
 function M.flush(self)
   if not S then return end
   local e = elementIndex(self)
-  if flushOne(e) then timer_start(e, GAP) else S.gap[e] = nil end
+  if flushOne(e) then timer_start(e, gapOf(e)) else S.gap[e] = nil end
 end
 
 function M.turn(self)
@@ -436,9 +446,7 @@ function M.move(self)
   local e = elementIndex(self)
   local v = potValue(self)
   if kind(e) == "p" then soon(e, 20 + e, v, 0)
-  elseif S.tape then
-    if S.ready then midi_send(TAPE_CH, 176, S.tape + e - 4, v & 127) end   -- a TAPE fader: this step, now
-  else soon(e, 60 + e - 4, v, 0) end
+  else soon(e, 60 + e - 4, v, 0) end                -- (a TAPE fader too: see TAPE_GAP)
 end
 
 function M.state() return S end

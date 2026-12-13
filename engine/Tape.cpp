@@ -93,7 +93,13 @@ void TapeStrip::release() {
     scrubAmp_ = 0.0f;
 }
 
-void TapeStrip::setCoast(float coastSeconds) { coast_ = std::max(0.02, (double)coastSeconds) * fs_; }
+// How long the head takes to come to the fader: the reels' weight. (Until 0.12, 0.15 to 0.8 s, with the reels
+// taking 30 ms to answer a change of speed and never running faster than eight times the tape's own: the head came
+// a good part of a second behind the hand. Now 12 to 60 ms, answering in 3 ms, at up to forty times.)
+void TapeStrip::setCoast(float coastSeconds) {
+    coast_ = std::max(0.004, (double)coastSeconds) * fs_;
+    grab_ = 1.0 - std::exp(-1.0 / (0.0015 * fs_));
+}
 
 float TapeStrip::readSig(double pos) const {
     const float* s = tape_->sig.data();
@@ -204,7 +210,7 @@ float TapeStrip::tick(float bpm, float wow, float hiss) {
     // The reels. They are grabbed quickly and coast to rest, so a flick of the
     // fader becomes a tape that runs on and slows to a stop.
     double target = (double)cueTarget_ * last;
-    double vDes = clampd((target - spos_) / coast_, -8.0, 8.0);
+    double vDes = clampd((target - spos_) / coast_, -120.0, 120.0);
     svel_ += (vDes - svel_) * grab_;
     spos_ += svel_;
     if (spos_ < 0.0) { spos_ = 0.0; svel_ = 0.0; }

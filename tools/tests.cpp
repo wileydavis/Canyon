@@ -1115,6 +1115,36 @@ int main() {
         }
     }
 
+
+    std::printf("22. the head is where the TAPE fader is: a jump arrives in tens of ms, a hand back and forth is followed\n");
+    {
+        for (float touch : {0.0f, 0.6f, 1.0f}) {
+            Rig r;
+            r.e.setAbs(globalParamId(GP_TOUCH), touch, 0.0);
+            int fid = voiceParamId(KNOCK, TAPE);
+            r.e.setAbs(fid, 0.1f, 0.0); r.run(1.0);
+            r.e.setAbs(fid, 0.9f, r.t);
+            double t0 = r.t, got = -1;
+            for (int i = 0; i < 1000 && got < 0; ++i) { r.run(32.0 / r.fs); if (std::fabs(r.e.cue(KNOCK) - 0.9f) < 0.01f) got = r.t - t0; }
+            CHECK(got > 0 && got < (touch > 0.5f ? 0.04 : 0.08), "TOUCH %.0f: a jump across the strip took the head %.0f ms", (double)touch, got * 1000.0);
+            // a hand going back and forth, 4 times a second, across half the strip: the head is never far behind
+            double worst = 0;
+            for (int k = 0; k < 8; ++k) {
+                double from = (k & 1) ? 0.75 : 0.25, to = (k & 1) ? 0.25 : 0.75;
+                long long n = (long long)(0.125 * r.fs); int last = -1; float want = 0;
+                for (long long q = 0; q < n; q += 32) {
+                    int st = (int)std::lround((from + (to - from) * (double)q / (double)n) * 127.0);
+                    if (st != last) { r.e.setAbs(fid, st / 127.0f, r.t); last = st; want = st / 127.0f; }
+                    r.run(32.0 / r.fs);
+                    if (k > 0) worst = std::max(worst, (double)std::fabs(r.e.cue(KNOCK) - want));
+                }
+            }
+            // at 4 sweeps a second across half the strip the fader moves 2 strips a second: 0.06 is ~30 ms behind
+            CHECK(worst < (touch > 0.5f ? 0.07 : 0.10), "TOUCH %.0f: back and forth, the head fell %.2f of the strip behind", (double)touch, worst);
+            CHECK(r.finite(), "not finite");
+        }
+    }
+
     std::printf("\n%d checks, %d failed\n", checks, failures);
     return failures ? 1 : 0;
 }

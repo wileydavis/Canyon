@@ -6,6 +6,21 @@ rhythm, one too fast to count is a note, many at once is a room. The six Grid
 modules are the whole instrument; a screen is there to learn it by, and to be
 put away.
 
+v0.12 (12 December): **the head is where the TAPE fader is. Load the six
+profiles again** (`grid/profiles`, revision 4: until then each module is
+refused with a line saying so). Two things. The reels were heavy: the head
+eased toward the fader over 0.15 to 0.8 s (TOUCH) and ran at most 8 times
+tape speed, so a jump across the strip took the better part of a second. Now
+it eases over 2 to 10 ms and runs up to 120 times speed: a jump across the
+strip lands in about 20 to 60 ms, and a hand going back and forth four times
+a second is followed within about a thirtieth of the strip (checked in
+`canyon-tests` group 22). TOUCH still shades how heavy the reels feel, only
+much lighter. And the TAPE faders sent plain MIDI controllers, which carry no
+number, so a late or doubled one was taken for where the hand was: that was
+the fader jumping up and down as you went back and forth. They now send
+numbered frames like every other control, at most one every 6 ms and always
+the last, so anything late is dropped.
+
 v0.11 (12 December): **six bodies for every voice.** Press a voice's RING
 knob, on the Grid or on the screen, and its tape plays into the next body:
 its own (kick, drum, crack, shimmer, sub string, strum, arp, glass), then
@@ -571,7 +586,7 @@ In this order, because each depends on the one before:
 2. Load the six profiles on Canyon's page (`grid/README.md`). With Canyon not
    running, every module should breathe dim red.
 3. `./canyon --monitor --screen`, and step to that page. You should see six
-   HELLO lines (each should end "tapes plain" on the two outer EF44), then
+   HELLO lines, then
    "hands: all six modules are in". The screen's faders should all be solid,
    at the heights of the real ones.
 4. STRIKE. Turn a knob slowly, then fast. Move a TAPE fader and watch its

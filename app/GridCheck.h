@@ -650,12 +650,12 @@ inline int gridCheck(int* count = nullptr, bool quiet = false) {
             check(M.saidWith("left EN16: the same profile is on two modules") && !M.host.in(3), "two modules on one profile whose counts are close were not found out");
         }
 
-        // ---- a module whose firmware cannot send plain MIDI: its TAPE faders come in frames ----
+        // ---- since revision 4 the TAPE faders come in numbered frames, as every other control does ----
         {
             GridRig N;
             for (auto& m : N.mod) m.tapePlain = false;
             N.run(0.05); N.helloAll(); N.run(0.5);
-            check(N.saidWith("cannot send plain MIDI"), "a TAPE module without plain MIDI is not remarked on");
+            check(!N.saidWith("plain MIDI") && !N.saidWith("40 ms frames"), "TAPE faders in frames were remarked on, as if something were missing");
             N.toHost(N.mod[0].moved(4, 77)); N.run(0.1);
             check(std::fabs(N.e.param(N.id("GROUND TAPE")) - 77.0f / 127.0f) < 1e-4f, "a TAPE fader arriving in a frame did not move the head");
         }

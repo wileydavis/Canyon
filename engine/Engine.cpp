@@ -1317,7 +1317,7 @@ void Engine::updateControlRate() {
         V.duckDepth = 1.0f - dbToLin(d.duckDb);
 
         // the hand: TOUCH is how heavy the reels are, DRIFT lets the head wander on the strip
-        V.strip.setCoast(lerpf(0.8f, 0.15f, touchRaw));
+        V.strip.setCoast(lerpf(0.010f, 0.002f, touchRaw));   // (the head is where the fader is; TOUCH only shades how heavy)
         V.strip.setWalk(d.walk * drift * drift * slow);
         const bool inRecord = rec_.st != Rec::Idle && rec_.voice == v;
         if (V.faderSeen && !V.pickup && !inRecord) V.strip.setCueTarget(glide(V));

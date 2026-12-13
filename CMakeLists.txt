@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # EchoT8pe: the instrument with a window. (The instrument inside it is the one the rest of this repository calls
 # Canyon. The command-line Canyon, its tests and its tools are built by ./build.sh and ./build_tools.sh as before,
 # and need none of this.)
-project(EchoT8peApp VERSION 0.11.0)
+project(EchoT8peApp VERSION 0.12.0)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
