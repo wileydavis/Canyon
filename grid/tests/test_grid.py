@@ -307,6 +307,23 @@ class Grid(unittest.TestCase):
         self.assertEqual(ins[-1], (mod, 60 + e - 4, steps[-1]))
         self.assertAlmostEqual(self.param("WEIGHT"), steps[-1] / 127.0, places=4)
 
+    def test_no_fader_or_pot_value_is_ever_written(self):
+        # (revision 5) the hardware reads a move against the value register: a light's level written there was sent
+        # as the fader's place when a light changed mid-move (TAPE faders jumping to the bottom and back), and hid
+        # the hand's arrival at that level (a fader that stopped short of the end)
+        self.up()
+        for mod, m in self.rig.mods.items():
+            for e, k in enumerate(m.kinds):
+                if k in "fp":
+                    for v in (10, 100, 3, 0, 127, 64):
+                        self.rig.do(lambda: m.absolute(e, v))
+                        self.rig.run(30)
+        self.rig.run(500)
+        for mod, m in self.rig.mods.items():
+            for e, k in enumerate(m.kinds):
+                if k in "fp":
+                    self.assertFalse(m.el(e).written, "module %d element %d had its value written" % (mod, e))
+
     def test_a_tape_slam_is_paced_at_tape_gap_and_ends_where_it_stopped(self):
         self.up()
         mod, e = [k for k, v in ABS.items() if v == "GROUND TAPE"][0]

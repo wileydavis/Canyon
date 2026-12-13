@@ -52,7 +52,7 @@ function E:potmeter_state() return self.pstate end
 function E:potmeter_value(v)
   if v ~= nil then
     assert(math.type(v) == "integer" and v >= 0 and v <= 127, "potmeter_value: bad value")
-    self.pv = v self.fb = v return v
+    self.pv = v self.fb = v self.written = (self.written or 0) + 1 return v
   end
   return self.pv
 end

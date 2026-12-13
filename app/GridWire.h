@@ -3,7 +3,7 @@
 #include <cstdint>
 
 namespace canyon::gridwire {
-constexpr int kProtocol = 1, kProfileRevision = 4, kVersion = 1;
+constexpr int kProtocol = 1, kProfileRevision = 5, kVersion = 1;
 constexpr std::uint8_t kId[3] = {0x7D, 0x43, 0x59};
 constexpr std::uint8_t kSf000Id[3] = {0x7D, 0x53, 0x47};   // SF-000's: known only so Canyon can say which page the Grid is on
 constexpr int kMaxPayload = 100, kMaxFrame = 115, kSeqWindow = 8192;
@@ -18,12 +18,12 @@ enum State : std::uint8_t { stOff = 0, stLevel = 1, stWait = 2, stFull = 3, stPi
 struct Role { const char* name; Module module; int row, col; std::uint32_t hash; };
 constexpr int kRoles = 6;
 constexpr Role kRoleTable[kRoles] = {
-    {"left EF44", modEF44, 0, 0, 0xF5EE097u},
-    {"middle EF44", modEF44, 0, 1, 0x68BC993u},
-    {"right EF44", modEF44, 0, 2, 0x5CA7CDDu},
-    {"left EN16", modEN16, 1, 0, 0x3595348u},
-    {"PBF4", modPBF4, 1, 1, 0xE35003Fu},
-    {"right EN16", modEN16, 1, 2, 0x79F98D6u},
+    {"left EF44", modEF44, 0, 0, 0x9F9987Bu},
+    {"middle EF44", modEF44, 0, 1, 0x4423913u},
+    {"right EF44", modEF44, 0, 2, 0x3BA84D0u},
+    {"left EN16", modEN16, 1, 0, 0x0DFA072u},
+    {"PBF4", modPBF4, 1, 1, 0x9DDAC13u},
+    {"right EN16", modEN16, 1, 2, 0x288D81Fu},
 };
 
 // Elements by module: e encoder (with press), f fader, p pot, b button.
@@ -38,8 +38,8 @@ constexpr int kLook[6] = {5, 45, 70, 16, 110, 48};
 // Test frames, made by the reference codec (grid/cywire.py).
 struct Vector { const char* what; int op, role, session, seq; std::uint8_t payload[24]; int length; std::uint8_t frame[40]; int frameLength; };
 constexpr Vector kVectors[] = {
-    {"hello", 1, 3, 0, 1, {21, 26, 111, 58, 0, 4, 72, 38, 101, 26, 1, 2, 0, 64, 63}, 15, {240, 125, 67, 89, 1, 1, 3, 0, 0, 0, 1, 0, 15, 21, 26, 111, 58, 0, 4, 72, 38, 101, 26, 1, 2, 0, 64, 63, 96, 247}, 30},
-    {"hello, tapes plain", 1, 0, 0, 7, {127, 127, 127, 127, 127, 4, 23, 65, 123, 122, 0, 3, 4, 63, 65}, 15, {240, 125, 67, 89, 1, 1, 0, 0, 0, 0, 7, 0, 15, 127, 127, 127, 127, 127, 4, 23, 65, 123, 122, 0, 3, 4, 63, 65, 107, 247}, 30},
+    {"hello", 1, 3, 0, 1, {21, 26, 111, 58, 0, 5, 114, 64, 126, 6, 1, 2, 0, 64, 63}, 15, {240, 125, 67, 89, 1, 1, 3, 0, 0, 0, 1, 0, 15, 21, 26, 111, 58, 0, 5, 114, 64, 126, 6, 1, 2, 0, 64, 63, 42, 247}, 30},
+    {"hello, tapes plain", 1, 0, 0, 7, {127, 127, 127, 127, 127, 5, 123, 48, 102, 79, 0, 3, 4, 63, 65}, 15, {240, 125, 67, 89, 1, 1, 0, 0, 0, 0, 7, 0, 15, 127, 127, 127, 127, 127, 5, 123, 48, 102, 79, 0, 3, 4, 63, 65, 127, 247}, 30},
     {"welcome", 65, 3, 2097151, 1, {21, 26, 111, 58, 0}, 5, {240, 125, 67, 89, 1, 65, 3, 127, 127, 127, 1, 0, 5, 21, 26, 111, 58, 0, 32, 247}, 20},
     {"input turn back", 4, 0, 1000, 16383, {0, 20, 127}, 3, {240, 125, 67, 89, 1, 4, 0, 104, 7, 0, 127, 127, 3, 0, 20, 127, 8, 247}, 18},
     {"observe", 2, 4, 5, 2, {2, 4, 0, 7, 127}, 5, {240, 125, 67, 89, 1, 2, 4, 5, 0, 0, 2, 0, 5, 2, 4, 0, 7, 127, 31, 247}, 20},

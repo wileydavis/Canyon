@@ -1,6 +1,7 @@
--- Canyon's Grid helper, protocol 1, profile revision 4. One file for all six modules; the System Setup of each
+-- Canyon's Grid helper, protocol 1, profile revision 5. One file for all six modules; the System Setup of each
 -- profile says which module it is, its instance and its hash. Forked from SF-000's helper (controllers/grid/lua/
 -- sf000.lua, its revision 5) with the handshake, the pacing and the reception left exactly as they run on the rig.
+-- (profile revision 5: no control's value register is ever written; see paint)
 -- Canyon's own: the SysEx identity (7D 43 59, so neither instrument hears the other's page), the eight TAPE faders,
 -- which send every step as a plain controller, and the lights, which since revision 2 keep time by themselves: the
 -- module is told the tempo and where the bar is, and steps its own lights, so the pass lands when the step is heard.
@@ -112,12 +113,14 @@ local function hello()
   send(HELLO, p)
 end
 
--- Paint one element. For a fader or pot the level is also laid on its value register (a stand-in's ghost; the cap
--- is never moved and a move of the hand reads the cap again).
+-- Paint one element. (Until revision 5 a fader's or pot's light level was also written into its value register, as
+-- SF-000 writes its target there. On the hardware that register is what the next move reads and what a move is
+-- measured against: a light changing while the hand moved sent the light's level as the fader's place, and a fader
+-- whose register held its light's level did not report reaching that place. A TAPE light reads the tape under the
+-- head and changes all the time, so TAPE faders jumped toward the bottom and back, and stopped short of the end.
+-- Nothing here writes a control's value now.)
 local function paint(e, st, lv)
   local c = PAL[st] or PAL[FAULT]
-  local k = kind(e)
-  if k == "f" or k == "p" then potValue(element[e], lv) end
   S.lv[e], S.fon[e] = lv, nil
   S.was[e] = st
   if c[4] ~= 0 and S.led[e] == st then return end   -- a pattern already running is not begun again

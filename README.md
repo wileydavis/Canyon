@@ -6,6 +6,18 @@ rhythm, one too fast to count is a note, many at once is a room. The six Grid
 modules are the whole instrument; a screen is there to learn it by, and to be
 put away.
 
+v0.12.1 (12 December): **faders no longer jump to the bottom and back, and
+reach the end. Load the six profiles again** (revision 5). The Grid helper
+wrote each fader's and pot's light level into the control's value register,
+as SF-000 writes its target there. On the hardware the next move reads that
+register and is measured against it, so a light that changed while the hand
+moved was sent as the fader's place (a TAPE light reads the tape under the
+head and changes all the time: the TAPE faders jumped toward the bottom and
+back; the PBF4's did when their lights changed), and a fader whose register
+held its light's level never reported reaching that place (stopping short of
+the bottom). Nothing writes a control's value now (`grid/tests`: no value
+register is ever written).
+
 v0.12 (12 December): **the head is where the TAPE fader is. Load the six
 profiles again** (`grid/profiles`, revision 4: until then each module is
 refused with a line saying so). Two things. The reels were heavy: the head
